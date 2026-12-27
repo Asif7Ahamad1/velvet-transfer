@@ -1,0 +1,9 @@
+{
+ "name":"velvet-transfer","main":"worker/index.mjs","compatibility_date":"2026-12-27",
+ "assets":{"directory":"./dist","binding":"ASSETS","run_worker_first":true},
+ "durable_objects":{"bindings":[{"name":"PAIRS","class_name":"PairDirectory"}]},
+ "migrations":[{"tag":"v1","new_sqlite_classes":["PairDirectory"]}],
+ "triggers":{"crons":["*/15 * * * *"]},
+ "vars":{"ENABLE_TURN":"false","REQUIRE_CAPTCHA":"false"},
+ "observability":{"enabled":false}
+}

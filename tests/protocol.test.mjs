@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {safeName, validateManifest, makeFrame, readFrame, makeDigest, verificationCode, MAX_CHUNK, MAX_TEXT_BYTES} from '../src/protocol.mjs';
+import {randomCode, randomToken, validateSignal, hashToken, allowedOrigin} from '../worker/security.mjs';
+test('file names strip path traversal and control characters',()=>{ assert.equal(safeName('../..\\evil\u0000.html'), 'evil.html'); assert.equal(safeName('CON'), 'file-CON'); });
+test('manifest allows large safe integer files and zero byte files',()=>{const m=validateManifest({type:'manifest',items:[{name:'large.mp4',size:31_000_000_000,kind:'file'},{name:'empty',size:0,kind:'file'}]}); assert.equal(m.total,31_000_000_000);});
+test('bad manifest rejected rather than truncate',()=>{for (const size of [-1,1.2,Infinity,Number.MAX_SAFE_INTEGER+1]) assert.throws(()=>validateManifest({type:'manifest',items:[{name:'x',size,kind:'file'}]}));assert.throws(()=>validateManifest({type:'manifest',items:[{name:'text',size:MAX_TEXT_BYTES+1,kind:'text'}]}));});
+test('frame checks bytes, offset, size and SHA-256',()=>{const data=new Uint8Array([1,2,3,4]);const frame=makeFrame(2,123,data);const r=readFrame(frame);assert.deepEqual(r.data,data);assert.equal(r.index,2);assert.equal(r.offset,123);new Uint8Array(frame)[50]^=1;assert.throws(()=>readFrame(frame),/integrity/);});
+test('frame rejects oversized chunk',()=>assert.throws(()=>makeFrame(0,0,new Uint8Array(MAX_CHUNK+1))));
+test('incremental SHA-256 matches known digest',()=>{let h=makeDigest();h.update(new TextEncoder().encode('a'));h.update(new TextEncoder().encode('bc'));assert.equal(h.hex(),'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');});
+test('verification code order invariant and depends on both fingerprints',()=>{assert.equal(verificationCode('AA','BB'),verificationCode('BB','AA'));assert.notEqual(verificationCode('AA','BB'),verificationCode('AA','BC'));});
+test('random pairing codes and tokens have exact strong format',()=>{const xs=new Set(Array.from({length:500},randomCode));assert.ok(xs.size>=499);assert.match(randomCode(),/^[A-HJ-NP-Z2-9]{6}$/);assert.match(randomToken(),/^[0-9a-f]{64}$/);assert.notEqual(randomToken(),randomToken());});
+test('hash token is deterministic, no raw token in digest',()=>{assert.equal(hashToken('secret'),hashToken('secret'));assert.notEqual(hashToken('secret'),'secret');});
+test('signaling refuses file data and unrecognized fields',()=>{assert.throws(()=>validateSignal({type:'file',data:'secret'}));assert.throws(()=>validateSignal({type:'offer',sdp:'v=0',file:'x'}));assert.deepEqual(validateSignal({type:'offer',sdp:'v=0'}),{type:'offer',sdp:'v=0'});assert.throws(()=>validateSignal({type:'ice',candidate:'x'.repeat(3000)}));});
+test('origin requires exact same origin and no missing origin',()=>{assert.equal(allowedOrigin('https://good.example','https://good.example'),true);assert.equal(allowedOrigin('https://good.example.evil','https://good.example'),false);assert.equal(allowedOrigin(null,'https://good.example'),false);});

@@ -1,0 +1,11 @@
+import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
+import {build} from 'esbuild';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {resolve,join} from 'node:path';
+const temp=await mkdtemp(join(tmpdir(),'velvet-local-'));
+await build({entryPoints:['worker/index.mjs'],bundle:true,format:'esm',platform:'browser',external:['cloudflare:workers'],outfile:join(temp,'index.js')});
+const mf=new Miniflare(convertV4MiniflareOptions({name:'velvet-local',modules:true,rootPath:temp,scriptPath:join(temp,'index.js'),compatibilityDate:'2026-12-27',host:'127.0.0.1',port:8787,assets:{directory:resolve('dist'),binding:'ASSETS',run_worker_first:true,routerConfig:{has_user_worker:true,invoke_user_worker_ahead_of_assets:true}},durableObjects:{PAIRS:{className:'PairDirectory',useSQLite:true}},bindings:{ENABLE_TURN:'false',REQUIRE_CAPTCHA:'false',ADMIN_TOKEN:'local-synthetic-test-token'}}));
+console.log('Local test server:',(await mf.ready).href);
+const cleanup=async()=>{await mf.dispose();await rm(temp,{recursive:true,force:true});process.exit(0);};process.once('SIGINT',cleanup);process.once('SIGTERM',cleanup);
+await new Promise(()=>{});

@@ -1,0 +1,30 @@
+VELVET TRANSFER — v0.1.0
+========================
+DIRECT FILE + TEXT SHARING
+No user files are uploaded to your Cloudflare storage.
+Live website: https://velvet-transfer.hosted-api.workers.dev/
+
+WINDOWS:
+1. Extract this ZIP into its own folder.
+2. Install Node.js 24 LTS from https://nodejs.org/ if not installed.
+3. Double-click START_LOCAL.cmd. Keep the command window open.
+4. Open http://127.0.0.1:8787/ in Chrome or Edge.
+5. Test with TWO browser windows on the same laptop.
+   Send: Browse files or Text -> Add text -> Create pairing code.
+   Receive: enter the six-character code -> Connect to sender.
+   Compare verification codes -> Send file list -> Accept transfer.
+   Choose a save destination and keep both windows open.
+
+If Wrangler cannot start because of a local environment error, open
+PowerShell in the project folder and run:
+  npm run preview:emulator
+
+For phone-to-laptop use, deploy to your own Cloudflare HTTPS hostname.
+Open docs/DEPLOYMENT.md for the exact setup, including Turnstile and
+private secrets. No R2 storage or D1 storage setup is needed.
+
+IMPORTANT: This is a first release candidate, not a certified or
+independently validated production service. The cloud testing environment
+completed WebSocket signaling and SDP exchange, but exposed no usable
+ICE candidates; an actual WebRTC transfer on your devices still needs
+verification. See docs/TEST_REPORT.md for the evidence and limitations.

@@ -1,0 +1,25 @@
+{
+  "name": "velvet-transfer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "preview": "wrangler dev --local --ip 127.0.0.1 --port 8787",
+    "test": "node --test tests/*.test.mjs",
+    "deploy": "npm run build && wrangler deploy",
+    "preview:emulator": "node tests/emulator.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.1",
+    "qrcode": "1.5.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "vite": "8.4.6",
+    "wrangler": "4.177.0"
+  }
+}
