@@ -1,6 +1,6 @@
-VELVET TRANSFER — v0.1.0
+VELVET TRANSFER — v0.2.0
 ========================
-DIRECT FILE + TEXT SHARING
+DIRECT FILE + TEXT SHARING / ENCRYPTED COMPATIBILITY RELAY
 No user files are uploaded to your Cloudflare storage.
 Live website: https://velvet-transfer.hosted-api.workers.dev/
 
@@ -10,7 +10,8 @@ WINDOWS:
 3. Double-click START_LOCAL.cmd. Keep the command window open.
 4. Open http://127.0.0.1:8787/ in Chrome or Edge.
 5. Test with TWO browser windows on the same laptop.
-   Send: Browse files or Text -> Add text -> Create pairing code.
+   Send: Browse files or Text -> Add text -> choose connection mode -> Create pairing code.
+   If Direct is blocked, choose Compatibility relay (up to 8 MiB).
    Receive: enter the six-character code -> Connect to sender.
    Compare verification codes -> Send file list -> Accept transfer.
    Choose a save destination and keep both windows open.
@@ -27,4 +28,5 @@ IMPORTANT: This is a first release candidate, not a certified or
 independently validated production service. The cloud testing environment
 completed WebSocket signaling and SDP exchange, but exposed no usable
 ICE candidates; an actual WebRTC transfer on your devices still needs
-verification. See docs/TEST_REPORT.md for the evidence and limitations.
+verification. Real compatibility relay integration has passed with a
+1 MiB generated file and text. See docs/TEST_REPORT.md for the evidence and limitations.

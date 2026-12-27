@@ -27,6 +27,7 @@ def main():
             sender.get_by_role('button',name='Text',exact=True).click()
             sender.locator('#share-text').fill('Hello from Velvet — direct text transfer 🔐')
             sender.get_by_role('button',name='Add text to transfer').click()
+            if os.environ.get('VELVET_TEST_MODE')=='relay': sender.locator('#connection-mode').select_option('relay')
             sender.get_by_role('button',name='Create pairing code').click()
             expect(sender.get_by_test_id('pair-code')).to_be_visible(timeout=15000)
             code=sender.get_by_test_id('pair-code').inner_text();print('Pair created',flush=True)

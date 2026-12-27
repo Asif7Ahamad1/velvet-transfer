@@ -16,3 +16,6 @@ Do not publicly launch as production-ready before real-device checks and indepen
 
 ## Hosted deployment
 The Worker and managed Turnstile protection were deployed to the owner’s Cloudflare Free account. The Worker was renamed from the test name to velvet-transfer and its intended hostname updated, with TURN disabled and no R2 binding. Live test homepage was confirmed in a cloud browser. Actual full device transfer remains pending; do not advertise unconditional cross-network or large-file success.
+
+## v0.2.0 compatibility update
+After a real user report of zero usable direct ICE candidates, corrected handling of empty end-of-candidates events and media-ID/index options; stopped treating SDP snapshot omission as immediate failure. Added optional compatibility relay with encrypted ECDH/AES-GCM data plane, bounded quota and explicit mode selection. 26 automated tests passed. Actual local Miniflare Worker/SQLite DO WebSockets passed encrypted 1 MiB+17 byte file and UTF-8 text end-to-end, exact content verified, and direct signaling abuse tests still passed. Browser/device verification remains pending. No R2 or paid TURN.

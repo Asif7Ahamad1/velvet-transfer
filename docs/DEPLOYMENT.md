@@ -1,6 +1,6 @@
 # Deploy on your own Cloudflare account
 
-The project is intentionally direct-only. It has no R2 bucket, no D1 file table, and no file upload or cloud download endpoint. Your existing 5 GB of storage is not consumed by user payloads. A small amount of separate Durable Object storage is used for room authentication, rate limits and aggregate counts. Use a new Worker, not an existing MediNest or ShopLedger deployment.
+The project uses direct WebRTC by default and a bounded encrypted WebSocket Compatibility fallback. It has no R2 bucket, no D1 file table, and no persistent file upload or cloud download endpoint. Your existing 5 GB of storage is not consumed by user payloads. A small amount of separate Durable Object storage is used for room authentication, rate limits and aggregate counts. Use a new Worker, not an existing MediNest or ShopLedger deployment.
 
 ## Before publishing
 1. In Cloudflare dashboard, confirm Workers Free is active and that SQLite Durable Objects are included. Use the existing account only with permission. Keep optional TURN off unless you accept relay traffic costs.
@@ -19,7 +19,7 @@ The project is intentionally direct-only. It has no R2 bucket, no D1 file table,
 
 ## Costs (checked 27 Dec 2026)
 - Workers Free provides 100,000 requests per day, with additional CPU/request limits; DO Free has separate request/storage limits. Source: https://developers.cloudflare.com/workers/platform/limits/ and https://developers.cloudflare.com/durable-objects/platform/pricing/
-- Direct payload bytes do not pass through Worker, so do not consume its file storage or R2. Request limits still apply to pairing, signaling, admin and cleanup.
+- Direct payload bytes do not pass through Worker. Compatibility mode forwards encrypted frames in memory and is strictly limited per room (8 MiB payload, 10 MiB wire, 1,200 messages) and per UTC day (64 MiB wire and 8,192 messages), then stops. Neither mode stores files in R2. Request limits still apply to pairing, signaling, admin and cleanup.
 - STUN at stun.cloudflare.com is free. Cloudflare Realtime TURN relays DTLS-encrypted payloads for restrictive networks: published pricing $0.05/GB of relay outbound after shared 1,000 GB free allowance, subject to plan and future changes. Never enable it without monitoring. See https://developers.cloudflare.com/realtime/turn/faq/
 - Configure optional TURN using `ENABLE_TURN: "true"`, public/server var TURN_KEY_ID and secret TURN_KEY_TOKEN (TURN key secret, not account master credential); backend generates expiring credentials only for authenticated room members. Limit retries and monitor TURN spend. If no TURN, users may need same Wi-Fi; no guaranteed cross-network connectivity. A user who has obtained temporary relay credentials can use bandwidth during TTL; app limits issuance, not total relay usage. To guarantee no relay charges, leave TURN off.
 - Turnstile Free: https://developers.cloudflare.com/turnstile/plans/

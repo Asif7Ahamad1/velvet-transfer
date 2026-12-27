@@ -9,12 +9,13 @@ export const isCode=s=>typeof s==='string'&&/^[A-HJ-NP-Z2-9]{6}$/.test(s);
 export const isToken=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
 export function validateSignal(v){
   if(!v||typeof v!=='object'||Array.isArray(v))throw Error('Invalid signaling');
-  const allowed={offer:['type','sdp'],answer:['type','sdp'],ice:['type','candidate','sdpMid','sdpMLineIndex','usernameFragment'],stat:['type','outcome','bytes']};
+  const allowed={offer:['type','sdp'],answer:['type','sdp'],ice:['type','candidate','sdpMid','sdpMLineIndex','usernameFragment'],stat:['type','outcome','bytes'],'relay-key':['type','publicKey']};
   if(!Object.hasOwn(allowed,v.type)||Object.keys(v).some(k=>!allowed[v.type].includes(k)))throw Error('Invalid signaling payload');
   if(v.type==='offer'||v.type==='answer'){if(typeof v.sdp!=='string'||v.sdp.length>30_000||!v.sdp.startsWith('v=0'))throw Error('Invalid SDP');}
   if(v.type==='ice'){
-    if(typeof v.candidate!=='string'||v.candidate.length>2048||!v.candidate.startsWith('candidate:')||typeof v.sdpMid!=='string'||v.sdpMid.length>64||!Number.isInteger(v.sdpMLineIndex)||v.sdpMLineIndex<0||v.sdpMLineIndex>16||v.usernameFragment!=null&&(typeof v.usernameFragment!=='string'||v.usernameFragment.length>256))throw Error('Invalid ICE candidate');
+    if(typeof v.candidate!=='string'||v.candidate.length>2048||!v.candidate.startsWith('candidate:')||(v.sdpMid==null&&v.sdpMLineIndex==null)||(v.sdpMid!=null&&(typeof v.sdpMid!=='string'||v.sdpMid.length>64))||(v.sdpMLineIndex!=null&&(!Number.isInteger(v.sdpMLineIndex)||v.sdpMLineIndex<0||v.sdpMLineIndex>16))||v.usernameFragment!=null&&(typeof v.usernameFragment!=='string'||v.usernameFragment.length>256))throw Error('Invalid ICE candidate');
   }
+  if(v.type==='relay-key'&&(typeof v.publicKey!=='string'||!/^[A-Za-z0-9+/]{87}=$/.test(v.publicKey)))throw Error('Invalid relay key');
   if(v.type==='stat'&&(!['complete','failed','abuse'].includes(v.outcome)||!Number.isSafeInteger(v.bytes)||v.bytes<0))throw Error('Invalid stats');
   return v;
 }

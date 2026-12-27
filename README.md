@@ -4,9 +4,9 @@
 
 - **Live website:** https://velvet-transfer.hosted-api.workers.dev/
 - **Download source:** https://github.com/Asif7Ahamad1/velvet-transfer/archive/refs/heads/main.zip
-- First release candidate: physical-device WebRTC transfer validation is pending; see docs/TEST_REPORT.md.
+- v0.2.0: encrypted Compatibility relay added; real local WebSocket encrypted file/text integration verified. Physical-device tests remain pending; see docs/TEST_REPORT.md.
 
-Direct device-to-device file and text transfer. No files, images, messages or text are uploaded to a server or stored in R2. Cloudflare Workers and one SQLite Durable Object exchange short-lived pairing and WebRTC signaling metadata only. No Cloudflare R2 or D1 binding is required for this direct-only release.
+Direct device-to-device file and text transfer, plus an optional encrypted Compatibility relay for restricted networks. Direct mode sends no file payload through Cloudflare; relay mode forwards ciphertext in memory only and never stores files or text. Neither mode requires R2 or D1.
 
 ## Quick start on Windows
 1. Install the official Node.js 24 LTS (64-bit) from https://nodejs.org/ if needed.
@@ -17,7 +17,7 @@ Direct device-to-device file and text transfer. No files, images, messages or te
    npm run build
    npm run preview
    ```
-4. Open http://127.0.0.1:8787/ in Chrome or Edge. Open a second browser window. Select files or add text in the first, create a code, enter code in the second. Compare displayed verification code on both, sender clicks Codes match, receiver accepts and chooses save destination.
+4. Open http://127.0.0.1:8787/ in Chrome or Edge. Open a second browser window. Select files or add text in the first, choose Direct or Compatibility relay, create a code, enter code in the second. Compare displayed verification code on both, sender clicks Codes match, receiver accepts and chooses save destination.
 5. Localhost is for testing on one device. For phone-to-laptop use a trusted HTTPS deployment. The local server is not intended for exposure to the public internet.
 
 ## Main functions
@@ -33,7 +33,7 @@ Direct device-to-device file and text transfer. No files, images, messages or te
 ## Important limitations
 No fixed file-size cap on the direct disk-streaming path, but available disk space, browser support/quota, transfer stability, battery and browser session duration limit practical sizes. Text input limited to 256 KiB; use a text file for larger text. Up to 256 items with a bounded metadata list. On iOS/Safari or other browsers without disk pickers, local OPFS may be available, subject to quota; browser-memory fallback has a 64 MiB aggregate file limit to protect devices. OPFS items must be explicitly saved and optionally deleted from browser-local storage. Large-file mobile tests require real hardware. Save only files you expect; transferred files are not antivirus-scanned and should not be run just because a hash matches.
 
-If devices are on restrictive networks, STUN-only may not establish a direct connection. Try the same Wi-Fi or configure TURN after reviewing cost. Both devices need to stay awake and connected. Files are not available for later offline retrieval; there is no persistent cloud mode. Separate local temporary receiver copies may remain until deleted. Closing the tab during a transfer may create a partial local file or leave temporary storage; use browser storage settings to clear it.
+If devices are on restrictive networks, STUN-only may not establish a direct connection. Try the same Wi-Fi or choose Compatibility relay for small transfers. TURN is disabled to avoid paid bandwidth. Both devices need to stay awake and connected. Files are not available for later offline retrieval; there is no persistent cloud mode. Separate local temporary receiver copies may remain until deleted. Closing the tab during a transfer may create a partial local file or leave temporary storage; use browser storage settings to clear it.
 
 ## Source map
 - `src/main.jsx`: UI, pairing, text, receiver, admin
@@ -48,3 +48,6 @@ If devices are on restrictive networks, STUN-only may not establish a direct con
 
 ### Automated checks
 Run `npm test` for the protocol and bounded test-transport tests. For integration, install Python packages playwright and websockets in a separate test environment, then install Playwright Chromium (`python -m playwright install chromium`). In one terminal run `npm run build && npm run preview` (or `npm run preview:emulator` if Wrangler cannot start locally), in another run `python tests/signaling_e2e.py` and `python tests/browser_e2e.py`. The browser test uses two real browser contexts, generated test data only, and compares the saved file hash. For the emulator's synthetic admin verification only, set VELVET_TEST_ADMIN_TOKEN to local-synthetic-test-token; never use a production secret in tests. Standard browser test does not disable the browser sandbox.
+
+## Compatibility relay (v0.2.0)
+Choose on sender when direct fails. Encrypted ECDH P-256 and AES-GCM, both peers compare verification codes. Up to 8 MiB and 32 items per transfer, 10 MiB wire / 1,200 binary messages per room, 64 MiB daily shared ciphertext budget and 8,192 daily binary messages. No stored files. Paid TURN remains off. Tests: node tests/relay_e2e.mjs against the local emulator; set VELVET_TEST_MODE=relay for the included browser E2E.
