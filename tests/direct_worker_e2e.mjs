@@ -21,5 +21,9 @@ try{
  await sender.connect();await waitFor(()=>sender.ws.readyState===1,'sender socket');
  const joined=await api('join',{code:created.code,key:created.invite});receiver=new Session('receiver',joined,[],s=>{rs=s;if(s.stage==='error')console.error('receiver:',s.error)});
  await receiver.connect();await waitFor(()=>ss?.stage==='verify'&&rs?.stage==='verify','direct ICE/DTLS');assert.equal(ss.verify,rs.verify);sender.offer();await waitFor(()=>rs?.stage==='incoming','receiver consent');await receiver.accept('memory');await waitFor(()=>ss?.stage==='complete'&&rs?.stage==='complete','direct transfer complete');
- const out=new Uint8Array(await receiver.results[0].blob.arrayBuffer());assert.deepEqual(out,data);console.log('PASS: actual local Worker signaling + real direct WebRTC SCTP/DTLS + 2 MiB file, SHA256:',createHash('sha256').update(out).digest('hex'));
+ const out=new Uint8Array(await receiver.results[0].blob.arrayBuffer());assert.deepEqual(out,data);
+ const pc=sender.pc,other=receiver.pc,second=new Blob([data.slice(0,256*1024)]);
+ sender.offer([{blob:second,size:second.size,kind:'file',name:'direct-second.bin'}]);await waitFor(()=>rs?.stage==='incoming','second direct approval');assert.equal(receiver.bytes,0);await receiver.accept('memory');
+ await waitFor(()=>ss?.stage==='complete'&&rs?.stage==='complete','second direct transfer complete');assert.equal(sender.pc,pc);assert.equal(receiver.pc,other);assert.deepEqual(new Uint8Array(await receiver.results[1].blob.arrayBuffer()),data.slice(0,256*1024));assert.equal(receiver.results.length,2);
+ console.log('PASS: actual local Worker signaling + real direct WebRTC SCTP/DTLS, two approved batches on same peer connection, SHA256 first file:',createHash('sha256').update(out).digest('hex'));
 }finally{sender?.dispose();receiver?.dispose();}

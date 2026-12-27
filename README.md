@@ -4,9 +4,13 @@
 
 - **Live website:** https://velvet-transfer.hosted-api.workers.dev/
 - **Download source:** https://github.com/Asif7Ahamad1/velvet-transfer/archive/refs/heads/main.zip
-- v0.2.0: encrypted Compatibility relay added; real local WebSocket encrypted file/text integration verified. Physical-device tests remain pending; see docs/TEST_REPORT.md.
+- v0.2.1: automatic compatibility and reusable verified connections. See [test report](docs/REUSABLE_CONNECTION_TEST_REPORT.md).
 
 Direct device-to-device file and text transfer, plus an optional encrypted Compatibility relay for restricted networks. Direct mode sends no file payload through Cloudflare; relay mode forwards ciphertext in memory only and never stores files or text. Neither mode requires R2 or D1.
+
+## v0.2.1 — automatic compatibility and reusable connections
+
+Automatic mode selects encrypted compatibility relay for eligible small batches (8 MiB / 32 items across a connection), otherwise Direct. Explicit Direct and Compatibility choices remain. The sender can choose **Send more files** after verification; every subsequent batch requires receiver approval and retains previous verified results. **End connection** closes the existing session. Direct mode cannot guarantee browser/network reachability; compatibility does not need WebRTC. The existing shared 64 MiB daily wire cap is unchanged, no paid TURN and no cloud file storage. The receiver memory allowance is cumulative for a connection; choose local disk for larger transfers. Operator completion statistics count sessions' first reported outcome, not every batch.
 
 ## Quick start on Windows
 1. Install the official Node.js 24 LTS (64-bit) from https://nodejs.org/ if needed.
@@ -17,7 +21,7 @@ Direct device-to-device file and text transfer, plus an optional encrypted Compa
    npm run build
    npm run preview
    ```
-4. Open http://127.0.0.1:8787/ in Chrome or Edge. Open a second browser window. Select files or add text in the first, choose Direct or Compatibility relay, create a code, enter code in the second. Compare displayed verification code on both, sender clicks Codes match, receiver accepts and chooses save destination.
+4. Open http://127.0.0.1:8787/ in Chrome or Edge. Open a second browser window. Select files or add text in the first, choose Automatic, Direct or Compatibility relay, create a code, enter code in the second. Compare displayed verification code on both, sender clicks Codes match, receiver accepts and chooses save destination.
 5. Localhost is for testing on one device. For phone-to-laptop use a trusted HTTPS deployment. The local server is not intended for exposure to the public internet.
 
 ## Main functions

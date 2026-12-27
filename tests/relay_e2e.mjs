@@ -23,5 +23,11 @@ try{
  assert.equal(sender.bytes,0);assert.equal(receiver.bytes,0);await receiver.accept('memory');
  await waitFor(()=>ss?.stage==='complete'&&rs?.stage==='complete','encrypted transfer complete');
  assert.equal(sender.bytes,sample.length+textBlob.size);assert.deepEqual(new Uint8Array(await receiver.results[0].blob.arrayBuffer()),sample);assert.equal(receiver.results[1].text,message);
- console.log('PASS: real Worker/DO WebSocket, ECDH/AES-GCM, explicit consent, 1 MiB binary verified byte-for-byte plus UTF-8 text');
+ const more=Uint8Array.from({length:2*1024*1024+123},(_,i)=>i%127);
+ const firstSocket=sender.ws,firstReceiver=receiver.ws;sender.offer([{blob:new Blob([more]),size:more.length,kind:'file',name:'second.bin'}]);
+ await waitFor(()=>rs?.stage==='incoming','second receiver consent');assert.equal(sender.bytes,0);assert.equal(receiver.bytes,0);assert.equal(receiver.results.length,2);
+ await receiver.accept('memory');await waitFor(()=>ss?.stage==='complete'&&rs?.stage==='complete','second encrypted transfer complete');
+ assert.equal(sender.ws,firstSocket);assert.equal(receiver.ws,firstReceiver);assert.equal(receiver.results.length,3);assert.deepEqual(new Uint8Array(await receiver.results[2].blob.arrayBuffer()),more);
+ await sender.end();await waitFor(()=>!receiver.active,'end connection');assert.equal(receiver.results.length,3);assert.equal(receiver.stage,'complete');
+ console.log('PASS: two independently approved binary/text batches (3 MiB total), actual Worker/DO WebSocket with one key exchange, bytes verified, prior results preserved');
 }finally{sender?.dispose();receiver?.dispose();}
