@@ -19,3 +19,6 @@ The Worker and managed Turnstile protection were deployed to the owner’s Cloud
 
 ## v0.2.0 compatibility update
 After a real user report of zero usable direct ICE candidates, corrected handling of empty end-of-candidates events and media-ID/index options; stopped treating SDP snapshot omission as immediate failure. Added optional compatibility relay with encrypted ECDH/AES-GCM data plane, bounded quota and explicit mode selection. 26 automated tests passed. Actual local Miniflare Worker/SQLite DO WebSockets passed encrypted 1 MiB+17 byte file and UTF-8 text end-to-end, exact content verified, and direct signaling abuse tests still passed. Browser/device verification remains pending. No R2 or paid TURN.
+
+## Expanded matrix
+See docs/LARGE_FILE_TEST_REPORT.md. Actual local encrypted relay PNG/PDF/ZIP near 8 MiB passed. Actual direct WebRTC test peers passed 128 MiB ZIP and 64 MiB CSV streamed to disk; 256 MiB CSV timed out at 66% in controlled test and is not validated. Real Worker signaling + direct WebRTC also passed 2 MiB binary. All completed files independently SHA-256 matched; physical mobile/PC network validation still pending.

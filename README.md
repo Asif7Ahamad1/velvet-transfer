@@ -51,3 +51,6 @@ Run `npm test` for the protocol and bounded test-transport tests. For integratio
 
 ## Compatibility relay (v0.2.0)
 Choose on sender when direct fails. Encrypted ECDH P-256 and AES-GCM, both peers compare verification codes. Up to 8 MiB and 32 items per transfer, 10 MiB wire / 1,200 binary messages per room, 64 MiB daily shared ciphertext budget and 8,192 daily binary messages. No stored files. Paid TURN remains off. Tests: node tests/relay_e2e.mjs against the local emulator; set VELVET_TEST_MODE=relay for the included browser E2E.
+
+## Large-file verification
+See [the measured file-size test report](docs/LARGE_FILE_TEST_REPORT.md) for 3 actual encrypted relay tests, 2 large direct RTC-to-disk success cases and the 256 MiB test timeout.
