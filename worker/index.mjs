@@ -1,5 +1,5 @@
 import {DurableObject} from 'cloudflare:workers';
-import {randomCode,randomToken,hashToken,isCode,isToken,validateSignal,allowedOrigin} from './security.mjs';
+import {randomCode,randomToken,hashToken,isCode,isToken,validateSignal,allowedOrigin,descriptionAttempt} from './security.mjs';
 import {RELAY_PAYLOAD_CAP,RELAY_DAILY_CAP,RELAY_FRAME_CAP,relayBudgetAllowed} from '../src/relay.mjs';
 const TEN_MIN=600000, SESSION_MS=12*60*60*1000, STUN=[{urls:'stun:stun.cloudflare.com:3478'}];
 const headers={'cache-control':'no-store','content-type':'application/json; charset=utf-8','x-content-type-options':'nosniff','referrer-policy':'no-referrer'};
@@ -122,7 +122,7 @@ export class PairDirectory extends DurableObject {
         const code=u.searchParams.get('room'),role=u.searchParams.get('role'),r=this.room(code);
         if(!r||!['sender','receiver'].includes(role)||r[role]!==request.headers.get('x-auth-hash')||this.roleSockets(code,role).length||(r.relay&&r.paired))return fail('Invalid or already connected session',403);
         const pair=new WebSocketPair(),client=pair[0],server=pair[1];
-        server.serializeAttachment({code,role,count:0,window:Date.now(),total:0,offered:false,relayKey:false});this.ctx.acceptWebSocket(server,[code]);
+        server.serializeAttachment({code,role,count:0,window:Date.now(),total:0,offered:false,descriptionAttempt:-1,relayKey:false});this.ctx.acceptWebSocket(server,[code]);
         this.send(server,{type:'connected',role});
         const other=this.roleSockets(code,role==='sender'?'receiver':'sender');
         if(other.length){this.sql.exec('UPDATE rooms SET paired=1,expires=? WHERE code=?',Date.now()+(r.relay?30*60*1000:SESSION_MS),code);if(!r.paired)this.sql.exec('UPDATE totals SET paired=paired+1 WHERE id=1');this.send(server,{type:'ready',mode:r.relay?'relay':'direct'});for(const s of other)this.send(s,{type:'ready',mode:r.relay?'relay':'direct'});}
@@ -154,8 +154,8 @@ export class PairDirectory extends DurableObject {
         else if(v.outcome==='abuse')this.sql.exec('UPDATE totals SET abuse=abuse+1 WHERE id=1');else this.sql.exec('UPDATE totals SET failed=failed+1 WHERE id=1');
       }else{
         if(r.relay)throw Error('Direct signaling not allowed in relay mode');
-        if(v.type==='offer'&&(a.role!=='sender'||a.offered)||v.type==='answer'&&(a.role!=='receiver'||a.offered))throw Error('Unexpected description');
-        if(v.type==='offer'||v.type==='answer')a.offered=true;
+        if(v.type==='offer'||v.type==='answer'){a.descriptionAttempt=descriptionAttempt(a,v);a.offered=true;}
+        if(v.type==='ice'&&v.attempt!==undefined&&v.attempt!==a.descriptionAttempt)throw Error('Unexpected ICE generation');
         for(const other of this.roleSockets(a.code,a.role==='sender'?'receiver':'sender'))this.send(other,v);
       }
       ws.serializeAttachment(a);

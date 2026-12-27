@@ -5,7 +5,9 @@ BASE=os.environ.get("VELVET_TEST_URL","http://127.0.0.1:8787")
 def main():
     with sync_playwright() as p:
         args=[]
-        if os.environ.get('VELVET_RESTRICTED_TEST_BROWSER')=='1':
+        if os.environ.get('VELVET_BRAVE_TEST')=='1':
+            args=['--allow-loopback-in-peer-connection','--no-sandbox','--disable-dev-shm-usage','--single-process','--no-zygote','--disable-gpu','--disable-background-networking']
+        elif os.environ.get('VELVET_RESTRICTED_TEST_BROWSER')=='1':
             args=['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns','--no-sandbox','--disable-dev-shm-usage','--single-process','--no-zygote','--disable-gpu','--disable-background-networking']
         print('Launching Chromium',flush=True)
         browser=p.chromium.launch(headless=True,executable_path=os.environ.get("CHROMIUM_PATH") or None,args=args)
@@ -39,7 +41,7 @@ def main():
             receiver.get_by_role('button',name='Connect to sender').click()
             print('Receiver joined; waiting for WebRTC',flush=True)
             try:
-                expect(sender.get_by_test_id('verification')).to_be_visible(timeout=30000)
+                expect(sender.get_by_test_id('verification')).to_be_visible(timeout=100000)
             except Exception:
                 for name,page in [('sender',sender),('receiver',receiver)]:
                     print(name,page.evaluate("window.__peers.map(p=>({ice:p.iceConnectionState,gather:p.iceGatheringState,signal:p.signalingState,local:p.localDescription?.type,remote:p.remoteDescription?.type,candidates:(p.localDescription?.sdp.match(/a=candidate:/g)||[]).length}))"),flush=True)

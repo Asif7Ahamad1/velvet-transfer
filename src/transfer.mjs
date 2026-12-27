@@ -1,12 +1,12 @@
 import {MAX_CHUNK,MAX_CONTROL,MAX_TEXT_BYTES,validateManifest,makeFrame,readFrame,makeDigest,fingerprint,verificationCode,safeName} from './protocol.mjs';
-import {iceSignal,hasLocalCandidate} from './ice.mjs';
+import {iceSignal,candidateCategory,candidateInDescription} from './ice.mjs';
 import {makeRelayIdentity,makeRelayCipher,EncryptedRelayChannel,RELAY_PAYLOAD_CAP,RELAY_ITEMS} from './relay.mjs';
 const WINDOW=8*MAX_CHUNK, HIGH=512*1024, LOW=128*1024, TIMEOUT=90000, MAX_SESSION_ITEMS=1024;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 export async function api(path,value){const response=await fetch('/api/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(value)});const data=await response.json().catch(()=>({error:'Service unavailable'}));if(!response.ok)throw Error(data.error||'Service unavailable');return data;}
 export class Session{
   constructor(role,session,items,onUpdate){
-    this.role=role;this.connectionMode=session.mode==='relay'?'relay':'direct';this.localCandidates=0;this.code=session.code;this.token=session.token;this.items=items;this.update=onUpdate;this.active=true;this.stage='pairing';this.pendingIce=[];this.chain=Promise.resolve();this.signalChain=Promise.resolve();this.pending=0;this.bytes=0;this.total=0;this.results=[];this.paused=false;this.waiters=new Map();this.verified=0;this.sent=0;this.ack=0;this.started=0;this.sessionPayload=0;this.sessionItems=0;this.batch={done:false};this.statReported=false;
+    this.role=role;this.connectionMode=session.mode==='relay'?'relay':'direct';this.localCandidates=0;this.code=session.code;this.token=session.token;this.items=items;this.update=onUpdate;this.active=true;this.stage='pairing';this.pendingIce=[];this.chain=Promise.resolve();this.signalChain=Promise.resolve();this.pending=0;this.bytes=0;this.total=0;this.results=[];this.paused=false;this.waiters=new Map();this.verified=0;this.sent=0;this.ack=0;this.started=0;this.sessionPayload=0;this.sessionItems=0;this.batch={done:false};this.statReported=false;this.attempt=0;this.directRetryDelay=22000;this.iceTypes={};this.remoteIceTypes={};this.localIce=[];this.descriptionSent=false;
   }
   emit(stage,extra={}){this.stage=stage;this.update({stage,bytes:this.bytes,total:this.total,paused:this.paused,connectionMode:this.connectionMode,results:[...this.results],canReuse:this.canReuse(),sessionPayload:this.sessionPayload,sessionItems:this.sessionItems,...extra});}
   async connect(){
@@ -14,16 +14,8 @@ export class Session{
     if(this.connectionMode==='direct'){
       ice=await api('ice',{code:this.code,token:this.token,role:this.role});
       if(!this.active)return;
-      this.pc=new RTCPeerConnection({iceServers:ice.iceServers});
-      this.pc.onicecandidate=e=>{
-        const candidate=iceSignal(e.candidate);
-        if(candidate&&this.active){this.localCandidates++;this.signal(candidate);}
-        else if(e.candidate===null&&this.active&&this.pc.iceGatheringState==='complete'&&!hasLocalCandidate(this.localCandidates,this.pc.localDescription?.sdp)&&this.channel?.readyState!=='open'){
-          this.emit('connecting',{notice:'No direct network candidates yet. Compatibility relay is available for smaller transfers.'});
-        }
-      };
-      this.pc.onconnectionstatechange=()=>{const state=this.pc.connectionState;if(state==='failed')this.fail('Direct connection blocked. Try Compatibility relay for transfers up to 8 MB.');else if(state==='disconnected'&&this.active){this.emit(this.stage,{notice:'Connection interrupted — waiting briefly…'});setTimeout(()=>{if(this.active&&this.pc.connectionState==='disconnected')this.fail('Connection lost. Please retry the transfer.');},15000);}};
-      if(this.role==='sender')this.setupChannel(this.pc.createDataChannel('velvet',{ordered:true}));else this.pc.ondatachannel=e=>{if(e.channel.label!=='velvet'||this.channel){e.channel.close();return;}this.setupChannel(e.channel);};
+      this.directIceServers=ice.iceServers;
+      this.setupDirectPeer();
     }else{
       this.relayIdentity=await makeRelayIdentity();
       if(!this.active)return;
@@ -36,6 +28,73 @@ export class Session{
     this.ws.onclose=()=>{if(this.active&&(this.connectionMode==='relay'||this.channel?.readyState!=='open'))this.fail('Pairing session closed. Create a new code.');};
     this.timer=setTimeout(()=>{if(this.active&&this.channel?.readyState!=='open')this.fail('Pairing expired or peer connection unavailable. Try again.');},10*60*1000);
     this.emit('pairing',{notice:this.connectionMode==='relay'?'Compatibility relay: encrypted packets transit the Worker; nothing stored. Maximum 8 MB.':ice?.relayEnabled?'Encrypted TURN relay available if required.':'Direct connection. Both devices must be online.'});
+  }
+  directDiagnostic(){
+    const pc=this.pc;
+    return {attempt:this.attempt+1,local:{...this.iceTypes},remote:{...this.remoteIceTypes},ice:pc?.iceConnectionState||'unknown',gathering:pc?.iceGatheringState||'unknown',signaling:pc?.signalingState||'unknown',stunErrors:this.stunErrors||0};
+  }
+  setupDirectPeer(){
+    const old=this.pc,oldChannel=this.channel;this.channel=null;this.pc=null;
+    if(old){old.onicecandidate=null;old.onconnectionstatechange=null;old.ondatachannel=null;try{old.close();}catch{}}
+    if(oldChannel){oldChannel.onclose=null;oldChannel.onerror=null;try{oldChannel.close();}catch{}}
+    this.localCandidates=0;this.iceTypes={};this.remoteIceTypes={};this.stunErrors=0;this.pendingIce=[];this.localIce=[];this.descriptionSent=false;this.outgoingDescription='';
+    const pc=this.pc=new RTCPeerConnection({iceServers:this.directIceServers||[]});
+    pc.onicecandidate=e=>{
+      if(!this.active||this.pc!==pc)return;
+      const candidate=iceSignal(e.candidate);
+      if(candidate){this.localCandidates++;const k=candidateCategory(candidate);this.iceTypes[k]=(this.iceTypes[k]||0)+1;this.publishCandidate(candidate);}
+    };
+    pc.onicecandidateerror=()=>{if(this.active&&this.pc===pc)this.stunErrors++;};
+    pc.onconnectionstatechange=()=>{
+      if(!this.active||this.pc!==pc)return;
+      const state=pc.connectionState;
+      if(state==='failed'){
+        if(this.stage==='connecting'){if(this.role==='sender'&&this.attempt===0)this.queueDirectRetry();return;}
+        this.fail('Direct connection lost. Start a new connection.');
+      }else if(state==='disconnected'&&this.stage!=='connecting'){
+        this.emit(this.stage,{notice:'Connection interrupted — waiting briefly…'});
+        setTimeout(()=>{if(this.active&&this.pc===pc&&pc.connectionState==='disconnected')this.fail('Direct connection lost. Start a new connection.');},15000);
+      }
+    };
+    if(this.role==='sender')this.setupChannel(pc.createDataChannel('velvet',{ordered:true}));else pc.ondatachannel=e=>{if(!this.active||this.pc!==pc||e.channel.label!=='velvet'||this.channel){e.channel.close();return;}this.setupChannel(e.channel);};
+  }
+  publishCandidate(candidate){
+    const v={...candidate,type:'ice',attempt:this.attempt};
+    if(!this.descriptionSent){if(this.localIce.length<120)this.localIce.push(v);return;}
+    if(!candidateInDescription(v.candidate,this.outgoingDescription))this.signal(v);
+  }
+  publishDescription(type,sdp){
+    this.outgoingDescription=sdp;this.signal({type,sdp,attempt:this.attempt});this.descriptionSent=true;
+    for(const v of this.localIce)if(!candidateInDescription(v.candidate,sdp))this.signal(v);
+    this.localIce=[];
+  }
+  async setAndPublishDescription(type,description){
+    const pc=this.pc;await pc.setLocalDescription(description);
+    if(this.attempt===1){
+      // The retry gives browsers a bounded chance to finish gathering
+      // before publishing full SDP, then trickles any later candidates.
+      const until=Date.now()+4500;
+      while(this.active&&this.pc===pc&&pc.iceGatheringState!=='complete'&&Date.now()<until)await sleep(50);
+    }
+    if(this.active&&this.pc===pc)this.publishDescription(type,pc.localDescription.sdp);
+  }
+  scheduleDirectDeadline(){
+    clearTimeout(this.connectTimer);
+    const ms=this.role==='sender'&&this.attempt===0?this.directRetryDelay:60000;
+    this.connectTimer=setTimeout(()=>{
+      if(!this.active||this.channel?.readyState==='open'||this.stage!=='connecting')return;
+      if(this.role==='sender'&&this.attempt===0)this.queueDirectRetry();
+      else this.fail('No direct network path after '+(this.attempt+1)+' attempt(s). Both devices must allow peer-to-peer WebRTC.');
+    },ms);
+  }
+  queueDirectRetry(){
+    if(this.retryQueued)return;this.retryQueued=true;
+    this.signalChain=this.signalChain.then(()=>this.retryDirect()).catch(err=>this.fail(err.message)).finally(()=>{this.retryQueued=false;});
+  }
+  async retryDirect(){
+    if(!this.active||this.role!=='sender'||this.attempt!==0||this.stage!=='connecting'||this.channel?.readyState==='open')return;
+    this.attempt=1;this.setupDirectPeer();this.emit('connecting',{notice:'Trying a fresh direct peer connection. No file data goes through the server.'});
+    await this.setAndPublishDescription('offer',await this.pc.createOffer());this.scheduleDirectDeadline();
   }
   signal(v){if(this.ws?.readyState===1)this.ws.send(JSON.stringify(v));}
   async onSignal(v){
@@ -50,9 +109,9 @@ export class Session{
         this.connectTimer=setTimeout(()=>{if(this.active&&this.channel?.readyState!=='open')this.fail('Relay key exchange timed out. Try again.');},60000);
         this.signal({type:'relay-key',publicKey:this.relayIdentity.publicKey});return;
       }
-      if(!this.connectTimer)this.connectTimer=setTimeout(()=>{if(this.active&&this.channel?.readyState!=='open')this.fail('Unable to establish a direct connection ('+this.localCandidates+' local candidates). Try Compatibility relay for up to 8 MB.');},60000);
-      if(this.role==='sender'&&!this.pc.localDescription){this.emit('connecting');const offer=await this.pc.createOffer();await this.pc.setLocalDescription(offer);this.signal({type:'offer',sdp:this.pc.localDescription.sdp});}
-      else if(this.role==='receiver')this.emit('connecting');
+      this.emit('connecting',{notice:'Negotiating a direct peer-to-peer connection…'});
+      if(this.role==='sender'&&!this.pc.localDescription)await this.setAndPublishDescription('offer',await this.pc.createOffer());
+      this.scheduleDirectDeadline();
     }else if(v.type==='relay-key'&&this.connectionMode==='relay'){
       if(this.channel)throw Error('Duplicate relay key');
       const cipher=await makeRelayCipher(this.relayIdentity,v.publicKey,this.role,this.code);
@@ -61,17 +120,31 @@ export class Session{
       this.setupChannel(new EncryptedRelayChannel(this.ws,cipher,m=>this.fail(m,false)));
       this.channel.onopen();
     }else if(v.type==='offer'&&this.role==='receiver'&&this.connectionMode==='direct'){
-      await this.pc.setRemoteDescription({type:'offer',sdp:v.sdp});await this.flushIce();const answer=await this.pc.createAnswer();await this.pc.setLocalDescription(answer);this.signal({type:'answer',sdp:this.pc.localDescription.sdp});
-    }else if(v.type==='answer'&&this.role==='sender'){await this.pc.setRemoteDescription({type:'answer',sdp:v.sdp});await this.flushIce();}
-    else if(v.type==='ice'&&this.connectionMode==='direct'){const {type,...candidate}=v;if(this.pc.remoteDescription)await this.pc.addIceCandidate(candidate);else{if(this.pendingIce.length>=120)throw Error('Too many ICE candidates');this.pendingIce.push(candidate);}}
+      const attempt=v.attempt??0;
+      if(this.stage!=='connecting'||attempt<this.attempt)return;
+      if(attempt===1&&this.attempt===0){this.attempt=1;this.setupDirectPeer();this.emit('connecting',{notice:'Trying a fresh direct peer connection…'});}
+      if(attempt!==this.attempt||this.pc.remoteDescription)throw Error('Invalid direct offer');
+      this.recordRemoteDescription(v.sdp);
+      await this.pc.setRemoteDescription({type:'offer',sdp:v.sdp});await this.flushIce();
+      await this.setAndPublishDescription('answer',await this.pc.createAnswer());this.scheduleDirectDeadline();
+    }else if(v.type==='answer'&&this.role==='sender'&&this.connectionMode==='direct'){
+      if((v.attempt??0)!==this.attempt||this.stage!=='connecting')return;
+      this.recordRemoteDescription(v.sdp);
+      await this.pc.setRemoteDescription({type:'answer',sdp:v.sdp});await this.flushIce();
+    }else if(v.type==='ice'&&this.connectionMode==='direct'){
+      if((v.attempt??0)!==this.attempt)return;
+      const {type,attempt,...candidate}=v;const k=candidateCategory(candidate);this.remoteIceTypes[k]=(this.remoteIceTypes[k]||0)+1;
+      if(this.pc.remoteDescription)await this.pc.addIceCandidate(candidate);else{if(this.pendingIce.length>=120)throw Error('Too many ICE candidates');this.pendingIce.push(candidate);}
+    }
   }
+  recordRemoteDescription(sdp){for(const line of sdp.split(/\r?\n/)){if(!line.startsWith('a=candidate:'))continue;const k=candidateCategory(line.slice(2));this.remoteIceTypes[k]=(this.remoteIceTypes[k]||0)+1;}}
   async flushIce(){for(const ice of this.pendingIce)await this.pc.addIceCandidate(ice);this.pendingIce=[];}
   setupChannel(channel){
     this.channel=channel;channel.binaryType='arraybuffer';channel.bufferedAmountLowThreshold=LOW;
-    channel.onopen=()=>{if(!this.active)return;clearTimeout(this.timer);clearTimeout(this.connectTimer);try{const code=this.connectionMode==='relay'?this.relayVerification:verificationCode(fingerprint(this.pc.localDescription.sdp),fingerprint(this.pc.remoteDescription.sdp));this.emit('verify',{verify:code});}catch(e){this.fail(e.message);}};
-    channel.onmessage=e=>{if(!this.active)return;const length=typeof e.data==='string'?e.data.length:e.data.byteLength;if(!Number.isFinite(length)||length>MAX_CONTROL||this.pending+length>1024*1024)return this.fail('Peer exceeded receive buffer limit.');this.pending+=length;this.chain=this.chain.then(()=>this.onData(e.data)).catch(err=>this.fail(err.message)).finally(()=>{this.pending-=length;});};
-    channel.onclose=()=>{if(this.active&&!['cancelled','error'].includes(this.stage))this.fail('Peer disconnected before the transfer completed.');};
-    channel.onerror=()=>{if(this.active)this.fail('Data channel failed.');};
+    channel.onopen=()=>{if(!this.active||this.channel!==channel)return;clearTimeout(this.timer);clearTimeout(this.connectTimer);try{const code=this.connectionMode==='relay'?this.relayVerification:verificationCode(fingerprint(this.pc.localDescription.sdp),fingerprint(this.pc.remoteDescription.sdp));this.emit('verify',{verify:code});}catch(e){this.fail(e.message);}};
+    channel.onmessage=e=>{if(!this.active||this.channel!==channel)return;const length=typeof e.data==='string'?e.data.length:e.data.byteLength;if(!Number.isFinite(length)||length>MAX_CONTROL||this.pending+length>1024*1024)return this.fail('Peer exceeded receive buffer limit.');this.pending+=length;this.chain=this.chain.then(()=>this.onData(e.data)).catch(err=>this.fail(err.message)).finally(()=>{this.pending-=length;});};
+    channel.onclose=()=>{if(!this.active||this.channel!==channel)return;if(this.connectionMode==='direct'&&this.stage==='connecting'){if(this.role==='sender'&&this.attempt===0)this.queueDirectRetry();return;}if(!['cancelled','error'].includes(this.stage))this.fail('Peer disconnected before the transfer completed.');};
+    channel.onerror=()=>{if(!this.active||this.channel!==channel)return;if(this.connectionMode==='direct'&&this.stage==='connecting'){if(this.role==='sender'&&this.attempt===0)this.queueDirectRetry();return;}this.fail('Data channel failed.');};
   }
   control(value){if(!this.active||this.channel?.readyState!=='open')throw Error('Connection is not open');this.channel.send(JSON.stringify(value));}
   async waitFor(predicate,deadline=TIMEOUT){
@@ -159,7 +232,7 @@ export class Session{
   reject(report=false){if(report)this.reportStat('abuse');try{this.control({type:'reject'});}catch{}this.cancel();}
   async end(){if(!this.canReuse())return;try{this.control({type:'bye'});if(this.channel.drain)await this.channel.drain();}finally{this.stop();this.emit('complete',{notice:'Connection ended.'});}}
   cancel(){if(!this.active)return;try{this.control({type:'cancel'});}catch{}this.stop();this.emit('cancelled');}
-  fail(message,notify=true){if(!this.active)return;if(notify)try{this.control({type:'cancel'});}catch{}this.reportStat('failed');this.stop();this.emit('error',{error:message});}
+  fail(message,notify=true){if(!this.active)return;if(notify)try{this.control({type:'cancel'});}catch{}this.reportStat('failed');const diagnostic=this.connectionMode==='direct'?this.directDiagnostic():undefined;this.stop();this.emit('error',{error:message,diagnostic});}
   stop(){this.active=false;clearTimeout(this.timer);clearTimeout(this.connectTimer);try{this.ws?.close();this.channel?.close();this.pc?.close();}catch{}if(this.stage!=='complete')for(const sink of this.sinks||[])sink.abort().catch(()=>{});}
   dispose(){this.stop();}
 }

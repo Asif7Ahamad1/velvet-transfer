@@ -4,9 +4,13 @@
 
 - **Live website:** https://velvet-transfer.hosted-api.workers.dev/
 - **Download source:** https://github.com/Asif7Ahamad1/velvet-transfer/archive/refs/heads/main.zip
-- v0.2.1: automatic compatibility and reusable verified connections. See [test report](docs/REUSABLE_CONNECTION_TEST_REPORT.md).
+- v0.2.2: bounded direct ICE retry and privacy-preserving connection diagnostics. See [direct test report](docs/DIRECT_CONNECTION_TEST_REPORT.md).
 
 Direct device-to-device file and text transfer, plus an optional encrypted Compatibility relay for restricted networks. Direct mode sends no file payload through Cloudflare; relay mode forwards ciphertext in memory only and never stores files or text. Neither mode requires R2 or D1.
+
+## v0.2.2 — direct connection improvements
+
+Direct sends descriptions before queued ICE candidates. If the first peer path fails, the sender tries a single fresh WebRTC peer connection using a bounded gathering interval before sending the new SDP. Both devices compare a fresh DTLS verification code before any file data. No TURN or relay quota increase. Diagnostic details contain candidate categories, ICE states and error counts only, never network addresses or credentials. A direct path still cannot be guaranteed on a network or browser that blocks peer connections; the site does not override Brave privacy settings.
 
 ## v0.2.1 — automatic compatibility and reusable connections
 
