@@ -2,7 +2,7 @@ import {DurableObject} from 'cloudflare:workers';
 import {randomCode,randomToken,hashToken,isCode,isToken,validateSignal,allowedOrigin,descriptionAttempt} from './security.mjs';
 import {RELAY_PAYLOAD_CAP,RELAY_DAILY_CAP,RELAY_FRAME_CAP,relayBudgetAllowed} from '../src/relay.mjs';
 const TEN_MIN=600000, SESSION_MS=12*60*60*1000, STUN=[{urls:'stun:stun.cloudflare.com:3478'}];
-const headers={'cache-control':'no-store','content-type':'application/json; charset=utf-8','x-content-type-options':'nosniff','referrer-policy':'no-referrer'};
+const headers={'x-robots-tag':'noindex, nofollow','cache-control':'no-store','content-type':'application/json; charset=utf-8','x-content-type-options':'nosniff','referrer-policy':'no-referrer'};
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers});
 const fail=(error,status=400)=>json({error},status);
 async function body(request,limit=8192){
@@ -18,7 +18,8 @@ async function captcha(env,token){
   if(typeof token!=='string'||token.length>2048||!token)return false;
   try{const result=await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{method:'POST',body:new URLSearchParams({secret:env.TURNSTILE_SECRET,response:token})});const v=await result.json();return v.success===true&&(!env.APP_HOST||v.hostname===env.APP_HOST)&&v.action==='pair';}catch{return false;}
 }
-const securityHeaders=(response,env)=>{const h=new Headers(response.headers);
+const securityHeaders=(response,env,url)=>{const h=new Headers(response.headers);
+  if(url.pathname!=='/'&&h.get('content-type')?.includes('text/html'))h.set('x-robots-tag','noindex, nofollow');
   h.set('x-content-type-options','nosniff');h.set('referrer-policy','no-referrer');h.set('x-frame-options','DENY');h.set('permissions-policy','camera=(), microphone=(), geolocation=()');
   h.set('content-security-policy',`default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss: https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`);
   if(env.APP_HOST)h.set('strict-transport-security','max-age=31536000');return new Response(response.body,{status:response.status,statusText:response.statusText,headers:h});};
@@ -27,7 +28,7 @@ export default {
   async fetch(request,env){
     const u=new URL(request.url);const p=u.pathname;
     try{
-      if(!p.startsWith('/api/'))return securityHeaders(await env.ASSETS.fetch(request),env);
+      if(!p.startsWith('/api/'))return securityHeaders(await env.ASSETS.fetch(request),env,u);
       if(env.APP_HOST&&u.hostname!==env.APP_HOST)return fail('Unknown host',403);
       const local=['localhost','127.0.0.1','[::1]'].includes(u.hostname);
       const productionReady=local||Boolean(env.APP_HOST&&env.RATE_SALT?.length>=32&&env.TURNSTILE_SECRET&&env.TURNSTILE_SITE_KEY);

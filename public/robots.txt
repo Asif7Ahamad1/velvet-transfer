@@ -1,0 +1,4 @@
+User-agent: *
+Disallow: /api/
+
+Sitemap: https://velvet-transfer.hosted-api.workers.dev/sitemap.xml
