@@ -4,10 +4,20 @@
 
 - **Live website:** https://velvet-transfer.hosted-api.workers.dev/
 - **Download source:** https://github.com/Asif7Ahamad1/velvet-transfer/archive/refs/heads/main.zip
+- v0.2.4: negotiated bulk direct streaming, large selection queue and file-level retry.
 - v0.2.3: mobile large-batch saving and faster bounded transfer pipeline.
 - v0.2.2: bounded direct ICE retry and privacy-preserving connection diagnostics. See [direct test report](docs/DIRECT_CONNECTION_TEST_REPORT.md).
 
 Direct device-to-device file and text transfer, plus an optional encrypted Compatibility relay for restricted networks. Direct mode sends no file payload through Cloudflare; relay mode forwards ciphertext in memory only and never stores files or text. Neither mode requires R2 or D1.
+
+## v0.2.4 — optimized large peer-to-peer transfers
+
+- Automatic still selects Direct for large selections rather than sending file payloads through the cloud. Keep both devices on a reliable trusted network.
+- Select up to 4,096 files; large selections are divided into up to 256 files per bounded manifest (fewer for long names). The sender can send the next group on the same verified connection; the receiver explicitly accepts each group. After 1,024 items, pair again for the remaining queue.
+- Updated direct peers negotiate bounded 512 KiB source reads, a 2 MiB outstanding data window, 128 KiB cumulative acknowledgements, and a 3 MiB receive queue limit. Wire frame size remains 32 KiB plus the existing integrity header. Older clients and encrypted relay keep their existing window and acknowledgement behavior. Every frame and every final SHA-256 is checked.
+- If the connection is interrupted, **Prepare remaining files only** uses the original current group and queued items in the still-open sender tab, skipping only files that the receiver explicitly confirmed saved. Create a new code and accept again. The partial file restarts; this is file-level retry, not byte-level or refresh resume. Save earlier verified receiver results before reconnecting.
+- Optional **Keep screen awake during transfer** uses the browser's supported wake-lock API while the transfer tab is visible. Turn it off to conserve battery; keep tabs visible and devices powered during long transfers. A wake lock cannot guarantee background execution or network connectivity.
+- The 20 GiB selection/offset regression, 2 GiB real-disk simulation, local SCTP/DTLS direct tests, and controlled pacing benchmark are documented in [bulk transfer test report](docs/BULK_TRANSFER_TEST_REPORT.md). Physical phone speed, browser quota and a full 20 GiB physical transfer remain unverified.
 
 ## v0.2.3 — large mobile transfers and save location
 
@@ -53,7 +63,7 @@ Automatic mode selects encrypted compatibility relay for eligible small batches 
 - STUN default; optional Cloudflare TURN configuration, disabled by default because relay traffic can cost money. Neither mode stores file contents in the app's cloud.
 
 ## Important limitations
-No fixed file-size cap on the direct disk-streaming path, but available disk space, browser support/quota, transfer stability, battery and browser session duration limit practical sizes. Text input limited to 256 KiB; use a text file for larger text. Up to 256 items with a bounded metadata list. On iOS/Safari or other browsers without disk pickers, local OPFS may be available, subject to quota; browser-memory fallback has a 64 MiB aggregate file limit to protect devices. OPFS items must be explicitly saved; rolling mode releases each verified temporary copy only after the user confirms its download finished. Large-file mobile tests require real hardware. Save only files you expect; transferred files are not antivirus-scanned and should not be run just because a hash matches.
+No fixed file-size cap on the direct disk-streaming path, but available disk space, browser support/quota, transfer stability, battery and browser session duration limit practical sizes. Text input limited to 256 KiB; use a text file for larger text. Up to 4,096 items in a local selection, 256 per bounded manifest and 1,024 per verified connection before pairing again. On iOS/Safari or other browsers without disk pickers, local OPFS may be available, subject to quota; browser-memory fallback has a 64 MiB aggregate file limit to protect devices. OPFS items must be explicitly saved; rolling mode releases each verified temporary copy only after the user confirms its download finished. Large-file mobile tests require real hardware. Save only files you expect; transferred files are not antivirus-scanned and should not be run just because a hash matches.
 
 If devices are on restrictive networks, STUN-only may not establish a direct connection. Try the same Wi-Fi or choose Compatibility relay for small transfers. TURN is disabled to avoid paid bandwidth. Both devices need to stay awake and connected. Files are not available for later offline retrieval; there is no persistent cloud mode. Separate local temporary receiver copies may remain until deleted. Closing the tab during a transfer may create a partial local file or leave temporary storage; use browser storage settings to clear it.
 

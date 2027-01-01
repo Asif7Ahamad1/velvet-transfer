@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-export const MAX_CHUNK=32*1024, MAX_TEXT_BYTES=256*1024, MAX_ITEMS=256, HEADER=48, MAX_CONTROL=96*1024;
+export const MAX_CHUNK=32*1024, MAX_TEXT_BYTES=256*1024, MAX_ITEMS=256, MAX_SELECTION_ITEMS=4096, HEADER=48, MAX_CONTROL=96*1024;
 export function safeName(input){
   let name=String(input).split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f<>:"|?*]/g,'').replace(/[. ]+$/g,'').trim().slice(0,180);
   if(!name||name==='.'||name==='..')name='file';
@@ -17,6 +17,21 @@ export function validateManifest(value){
   });
   if(new TextEncoder().encode(JSON.stringify({type:'manifest',items})).length>48*1024)throw Error('File list too large; split the transfer into smaller groups.');
   return {items,total};
+}
+// Split a local selection into bounded wire manifests, retaining original File/Blob objects.
+export function partitionSelection(items,limit=MAX_ITEMS){
+  if(!Array.isArray(items)||!items.length||items.length>MAX_SELECTION_ITEMS||!Number.isInteger(limit)||limit<1||limit>MAX_ITEMS)throw Error('Invalid selection');
+  const batch=[],encoder=new TextEncoder();let length=encoder.encode(JSON.stringify({type:'manifest',items:[]})).length;
+  for(const item of items){
+    if(batch.length===limit)break;
+    const [entry]=validateManifest({type:'manifest',items:[{name:item.name,size:item.size,kind:item.kind}]}).items;
+    const extra=encoder.encode(JSON.stringify(entry)).length+(batch.length?1:0);
+    if(length+extra>48*1024)break;
+    length+=extra;batch.push(item);
+  }
+  if(!batch.length)throw Error('A file name is too large for the transfer list');
+  validateManifest({type:'manifest',items:batch.map(({name,size,kind})=>({name,size,kind}))});
+  return {batch,rest:items.slice(batch.length)};
 }
 export function makeFrame(index,offset,data){
   if(!Number.isInteger(index)||index<0||index>=MAX_ITEMS||!Number.isSafeInteger(offset)||offset<0||!(data instanceof Uint8Array)||!data.length||data.length>MAX_CHUNK)throw Error('Invalid frame');

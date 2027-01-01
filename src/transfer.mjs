@@ -1,15 +1,17 @@
-import {MAX_CHUNK,MAX_CONTROL,MAX_TEXT_BYTES,validateManifest,makeFrame,readFrame,makeDigest,fingerprint,verificationCode,safeName} from './protocol.mjs';
+import {MAX_CHUNK,MAX_CONTROL,MAX_TEXT_BYTES,MAX_ITEMS,partitionSelection,validateManifest,makeFrame,readFrame,makeDigest,fingerprint,verificationCode,safeName} from './protocol.mjs';
 import {iceSignal,candidateCategory,candidateInDescription} from './ice.mjs';
 import {makeRelayIdentity,makeRelayCipher,EncryptedRelayChannel,RELAY_PAYLOAD_CAP,RELAY_ITEMS} from './relay.mjs';
-const WINDOW=8*MAX_CHUNK, DIRECT_WINDOW=16*MAX_CHUNK, HIGH=512*1024, LOW=128*1024, TIMEOUT=90000, MAX_SESSION_ITEMS=1024;
+const WINDOW=8*MAX_CHUNK,DIRECT_WINDOW=16*MAX_CHUNK,HIGH=512*1024,LOW=128*1024,TIMEOUT=90000,MAX_SESSION_ITEMS=1024;
+export const BULK_WINDOW=2*1024*1024;
+const BULK_RECEIVE_CAP=3*1024*1024,READ_AHEAD=512*1024,ACK_INTERVAL=128*1024;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const transferError=e=>e?.name==='QuotaExceededError'?'Temporary storage or device disk is full. Save completed files, free space, and reconnect for the remaining items. No cloud storage is used.':e?.message||'Transfer failed';
 export async function api(path,value){const response=await fetch('/api/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(value)});const data=await response.json().catch(()=>({error:'Service unavailable'}));if(!response.ok)throw Error(data.error||'Service unavailable');return data;}
 export class Session{
   constructor(role,session,items,onUpdate){
-    this.role=role;this.connectionMode=session.mode==='relay'?'relay':'direct';this.localCandidates=0;this.code=session.code;this.token=session.token;this.items=items;this.update=onUpdate;this.active=true;this.stage='pairing';this.pendingIce=[];this.chain=Promise.resolve();this.signalChain=Promise.resolve();this.pending=0;this.bytes=0;this.total=0;this.results=[];this.paused=false;this.waiters=new Map();this.verified=0;this.sent=0;this.ack=0;this.started=0;this.sessionPayload=0;this.sessionItems=0;this.batch={done:false};this.statReported=false;this.attempt=0;this.directRetryDelay=22000;this.iceTypes={};this.remoteIceTypes={};this.localIce=[];this.descriptionSent=false;
+    this.role=role;this.connectionMode=session.mode==='relay'?'relay':'direct';this.localCandidates=0;this.code=session.code;this.token=session.token;this.items=items;this.update=onUpdate;this.active=true;this.stage='pairing';this.pendingIce=[];this.chain=Promise.resolve();this.signalChain=Promise.resolve();this.pending=0;this.bytes=0;this.total=0;this.results=[];this.paused=false;this.waiters=new Map();this.verified=0;this.sent=0;this.ack=0;this.started=0;this.sessionPayload=0;this.sessionItems=0;this.batch={done:false};this.statReported=false;this.attempt=0;this.directRetryDelay=22000;this.iceTypes={};this.remoteIceTypes={};this.localIce=[];this.descriptionSent=false;this.remainingItems=[];this.queueTotal=0;this.completedGroupBytes=0;this.confirmedSaved=new Set();this.bulkSend=false;this.bulkReceive=false;this.bulkOffered=false;
   }
-  emit(stage,extra={}){this.stage=stage;this.update({stage,bytes:this.bytes,total:this.total,paused:this.paused,connectionMode:this.connectionMode,results:[...this.results],canReuse:this.canReuse(),sessionPayload:this.sessionPayload,sessionItems:this.sessionItems,awaitingSave:!!this.awaitingSave,peerSaving:!!this.peerSaving,...extra});}
+  emit(stage,extra={}){this.stage=stage;this.update({stage,bytes:this.bytes,total:this.total,paused:this.paused,connectionMode:this.connectionMode,results:[...this.results],canReuse:this.canReuse(),sessionPayload:this.sessionPayload,sessionItems:this.sessionItems,awaitingSave:!!this.awaitingSave,peerSaving:!!this.peerSaving,selectionTotal:this.queueTotal,selectionBytes:this.completedGroupBytes+this.bytes,queuedCount:this.remainingItems.length,queuedBytes:this.remainingItems.reduce((n,i)=>n+i.size,0),canSendNext:this.canReuse()&&this.remainingItems.length>0&&this.sessionItems<MAX_SESSION_ITEMS,confirmedSavedCount:this.confirmedSaved.size,retryAvailable:this.role==='sender'&&!!this.manifest&&(this.items.length-this.confirmedSaved.size+this.remainingItems.length>0),bulkActive:!!(this.bulkSend||this.bulkReceive),lastByteAt:this.lastByteAt||this.started,...extra});}
   async connect(){
     let ice=null;
     if(this.connectionMode==='direct'){
@@ -143,7 +145,7 @@ export class Session{
   setupChannel(channel){
     this.channel=channel;channel.binaryType='arraybuffer';channel.bufferedAmountLowThreshold=LOW;channel.onbufferedamountlow=()=>this.wakeTransfer();
     channel.onopen=()=>{if(!this.active||this.channel!==channel)return;clearTimeout(this.timer);clearTimeout(this.connectTimer);try{const code=this.connectionMode==='relay'?this.relayVerification:verificationCode(fingerprint(this.pc.localDescription.sdp),fingerprint(this.pc.remoteDescription.sdp));this.emit('verify',{verify:code});}catch(e){this.fail(e.message);}};
-    channel.onmessage=e=>{if(!this.active||this.channel!==channel)return;const length=typeof e.data==='string'?e.data.length:e.data.byteLength;if(!Number.isFinite(length)||length>MAX_CONTROL||this.pending+length>1024*1024)return this.fail('Peer exceeded receive buffer limit.');this.pending+=length;this.chain=this.chain.then(()=>this.onData(e.data)).catch(err=>this.fail(transferError(err))).finally(()=>{this.pending-=length;});};
+    channel.onmessage=e=>{if(!this.active||this.channel!==channel)return;const length=typeof e.data==='string'?e.data.length:e.data.byteLength;if(!Number.isFinite(length)||length>MAX_CONTROL||this.pending+length>(this.bulkReceive?BULK_RECEIVE_CAP:1024*1024))return this.fail('Peer exceeded receive buffer limit.');this.pending+=length;this.chain=this.chain.then(()=>this.onData(e.data)).catch(err=>this.fail(transferError(err))).finally(()=>{this.pending-=length;});};
     channel.onclose=()=>{if(!this.active||this.channel!==channel)return;if(this.connectionMode==='direct'&&this.stage==='connecting'){if(this.role==='sender'&&this.attempt===0)this.queueDirectRetry();return;}if(!['cancelled','error'].includes(this.stage))this.fail('Peer disconnected before the transfer completed.');};
     channel.onerror=()=>{if(!this.active||this.channel!==channel)return;if(this.connectionMode==='direct'&&this.stage==='connecting'){if(this.role==='sender'&&this.attempt===0)this.queueDirectRetry();return;}this.fail('Data channel failed.');};
   }
@@ -165,16 +167,23 @@ export class Session{
     if(this.sessionItems+manifest.items.length>MAX_SESSION_ITEMS)throw Error('Session item limit reached. Start a new transfer.');
   }
   resetBatch(manifest){
-    this.checkBatch(manifest);this.manifest=manifest;this.total=manifest.total;this.bytes=0;this.started=0;this.paused=false;this.lastProgress=0;
-    this.current=null;this.sinks=[];this.nextIndex=0;this.awaitingSave=null;this.peerSaving=false;this.saveMode=null;this.ack=0;this.sent=0;this.fileVerified=false;this.batch={done:false};
+    this.checkBatch(manifest);this.manifest=manifest;this.total=manifest.total;this.bytes=0;this.started=0;this.paused=false;this.lastProgress=0;this.lastByteAt=0;this.lastProgressBytes=0;
+    this.current=null;this.sinks=[];this.nextIndex=0;this.awaitingSave=null;this.peerSaving=false;this.saveMode=null;this.ack=0;this.sent=0;this.fileVerified=false;this.awaitingVerificationIndex=null;this.confirmedSaved=new Set();this.bulkOffered=false;this.bulkSend=false;this.bulkReceive=false;this.batch={done:false};
     this.sessionPayload+=manifest.total;this.sessionItems+=manifest.items.length;
   }
   reportStat(outcome,bytes=0){if(this.role!=='receiver'||this.statReported)return;this.statReported=true;this.signal({type:'stat',outcome,bytes});}
-  offer(items=this.items){
+  offer(items=this.items,continuation=false){
     if(this.role!=='sender'||!(this.stage==='verify'||this.canReuse()))throw Error('Connection is not verified');
-    const manifest=validateManifest({type:'manifest',items:items.map(({name,size,kind})=>({name,size,kind}))});
-    this.resetBatch(manifest);this.items=items;this.control({type:'manifest',items:manifest.items});this.emit('offered',{manifest:manifest.items});
+    if(this.sessionItems>=MAX_SESSION_ITEMS)throw Error('Session item limit reached. Pair again for remaining files.');
+    // Only direct sessions can queue multiple bounded groups; relay ceilings are immutable.
+    const {batch,rest}=this.connectionMode==='direct'?partitionSelection(items,Math.min(MAX_ITEMS,MAX_SESSION_ITEMS-this.sessionItems)):{batch:items,rest:[]};
+    const manifest=validateManifest({type:'manifest',items:batch.map(({name,size,kind})=>({name,size,kind}))});
+    this.checkBatch(manifest);if(continuation)this.completedGroupBytes+=this.total;else{this.completedGroupBytes=0;this.queueTotal=manifest.total+rest.reduce((n,i)=>n+i.size,0);}
+    this.resetBatch(manifest);this.items=batch;this.remainingItems=rest;this.bulkOffered=this.connectionMode==='direct';
+    this.control({type:'manifest',items:manifest.items,...(this.bulkOffered?{bulk:1}:{})});this.emit('offered',{manifest:manifest.items});
   }
+  offerNext(){if(!this.remainingItems.length)throw Error('No queued files');this.offer(this.remainingItems,true);}
+  retryItems(){return [...this.items.filter((_,i)=>!this.confirmedSaved.has(i)),...this.remainingItems];}
   async accept(mode){
     if(this.role!=='receiver'||this.stage!=='incoming'||this.accepting)throw Error('Nothing to accept or save selection in progress');
     const retained=this.results.reduce((n,r)=>n+(r.inMemory?r.size:0),0);
@@ -182,21 +191,30 @@ export class Session{
     if(retained+newMemory>FALLBACK_CAP)throw Error('This connection can only keep up to 64 MB in memory. Save to disk or start a new connection after saving previous files.');
     this.accepting=true;try{this.sinks=await createSinks(this.manifest.items,mode);this.saveMode=mode;}finally{this.accepting=false;}
     if(!this.active){await Promise.allSettled(this.sinks.map(s=>s.abort()));return;}
-    this.started=Date.now();this.nextIndex=0;this.control({type:'accept'});this.emit('transfer',{started:this.started});
+    this.started=Date.now();this.nextIndex=0;this.bulkReceive=this.bulkOffered&&this.connectionMode==='direct';this.control({type:'accept',...(this.bulkReceive?{bulk:1}:{})});this.emit('transfer',{started:this.started});
   }
   async sendAll(){
     this.started=Date.now();this.emit('transfer',{started:this.started});
     for(let i=0;i<this.items.length;i++){
       const item=this.items[i];this.ack=0;this.sent=0;this.index=i;this.fileVerified=false;
       const hash=makeDigest();this.control({type:'start',index:i});
-      for(let offset=0;offset<item.size;){
-        await this.waitFor(()=>!this.paused&&this.sent-this.ack<(this.connectionMode==='direct'?DIRECT_WINDOW:WINDOW)&&this.channel.bufferedAmount<HIGH);
-        const data=new Uint8Array(await item.blob.slice(offset,offset+MAX_CHUNK).arrayBuffer());
-        if(!this.active)throw Error('Transfer stopped');
-        hash.update(data);this.channel.send(makeFrame(i,offset,data));offset+=data.length;this.sent=offset;
+      let offset=0;
+      const window=this.bulkSend?BULK_WINDOW:this.connectionMode==='direct'?DIRECT_WINDOW:WINDOW,high=this.bulkSend?BULK_WINDOW:HIGH;
+      const ready=len=>!this.paused&&this.sent-this.ack+len<=window&&this.channel.bufferedAmount<high;
+      while(offset<item.size){
+        await this.waitFor(()=>ready(Math.min(MAX_CHUNK,item.size-offset)));
+        const blockSize=Math.min(this.bulkSend?READ_AHEAD:MAX_CHUNK,item.size-offset);
+        const block=new Uint8Array(await item.blob.slice(offset,offset+blockSize).arrayBuffer());
+        if(block.byteLength!==blockSize)throw Error('Source file changed or could not be read');
+        for(let j=0;j<block.length;){
+          const data=block.subarray(j,Math.min(j+MAX_CHUNK,block.length));
+          await this.waitFor(()=>ready(data.length));
+          if(!this.active)throw Error('Transfer stopped');
+          hash.update(data);this.channel.send(makeFrame(i,offset,data));offset+=data.length;j+=data.length;this.sent=offset;
+        }
       }
-      await this.waitFor(()=>this.ack===item.size);this.control({type:'end',index:i,hash:hash.hex()});
-      await this.waitFor(()=>this.fileVerified&&!this.peerSaving);
+      await this.waitFor(()=>this.ack===item.size);this.awaitingVerificationIndex=i;this.control({type:'end',index:i,hash:hash.hex()});
+      await this.waitFor(()=>this.fileVerified&&!this.peerSaving);this.awaitingVerificationIndex=null;
     }
     const batch=this.batch;this.control({type:'finish'});this.emit('checking');await this.waitFor(()=>batch.done);
   }
@@ -207,7 +225,7 @@ export class Session{
       const f=readFrame(data),c=this.current;
       if(f.index!==c.index||f.offset!==c.offset||c.offset+f.data.length>c.item.size)throw Error('Out-of-order or oversized file data');
       c.hash.update(f.data);await c.sink.write(f.data);c.offset+=f.data.length;this.bytes+=f.data.length;
-      this.control({type:'ack',index:c.index,offset:c.offset});this.progress();return;
+      if(!this.bulkReceive||c.offset===c.item.size||c.offset-c.lastAck>=ACK_INTERVAL){this.control({type:'ack',index:c.index,offset:c.offset});c.lastAck=c.offset;}this.progress();return;
     }
     if(new TextEncoder().encode(data).length>MAX_CONTROL)throw Error('Oversized control message');const v=JSON.parse(data);
     if(v.type==='bye'&&this.stage==='complete'){this.stop();this.emit('complete',{notice:'Connection ended.'});return;}
@@ -215,17 +233,17 @@ export class Session{
     if(v.type==='pause'){if(this.stage!=='transfer')throw Error('Unexpected pause');this.paused=true;if(this.role==='sender'&&v.reason==='saving')this.peerSaving=true;this.wakeTransfer();this.emit(this.stage,{started:this.started});return;}
     if(v.type==='resume'){if(this.stage!=='transfer')throw Error('Unexpected resume');this.paused=false;this.peerSaving=false;this.wakeTransfer();this.emit(this.stage,{started:this.started});return;}
     if(this.role==='sender'){
-      if(v.type==='accept'&&this.stage==='offered'){this.sendAll().catch(e=>{if(this.active)this.fail(e.message);});return;}
+      if(v.type==='accept'&&this.stage==='offered'){this.bulkSend=this.bulkOffered&&this.connectionMode==='direct'&&v.bulk===1;this.sendAll().catch(e=>{if(this.active)this.fail(e.message);});return;}
       if(v.type==='reject'&&this.stage==='offered'){this.fail('Receiver declined the transfer.',false);return;}
       if(v.type==='ack'&&this.stage==='transfer'&&v.index===this.index&&Number.isSafeInteger(v.offset)&&v.offset>=this.ack&&v.offset<=this.sent){this.bytes+=v.offset-this.ack;this.ack=v.offset;this.wakeTransfer();this.progress();return;}
-      if(v.type==='verified'&&this.stage==='transfer'&&v.index===this.index&&this.ack===this.items[this.index].size){this.fileVerified=true;this.wakeTransfer();return;}
+      if(v.type==='verified'&&this.stage==='transfer'&&v.index===this.index&&v.index===this.awaitingVerificationIndex&&this.ack===this.items[this.index].size){this.fileVerified=true;if(v.saved===true&&this.items[this.index].kind==='file')this.confirmedSaved.add(v.index);this.wakeTransfer();return;}
       if(v.type==='complete'&&this.stage==='checking'){this.batch.done=true;this.wakeTransfer();this.emit('complete',{started:this.started});return;}
       throw Error('Unexpected response from receiver');
     }
-    if(v.type==='manifest'&&(this.stage==='verify'||this.canReuse())){const manifest=validateManifest(v);this.resetBatch(manifest);this.emit('incoming',{manifest:manifest.items,total:this.total});return;}
+    if(v.type==='manifest'&&(this.stage==='verify'||this.canReuse())){const manifest=validateManifest(v);this.resetBatch(manifest);this.bulkOffered=this.connectionMode==='direct'&&v.bulk===1;this.emit('incoming',{manifest:manifest.items,total:this.total});return;}
     if(v.type==='start'&&this.stage==='transfer'&&!this.current&&!this.awaitingSave&&v.index===this.nextIndex&&v.index<this.manifest.items.length){
       const sink=this.sinks[v.index];await sink.open?.();if(!this.active){await sink.abort();return;}
-      this.current={index:v.index,item:this.manifest.items[v.index],sink,offset:0,hash:makeDigest()};return;
+      this.current={index:v.index,item:this.manifest.items[v.index],sink,offset:0,lastAck:0,hash:makeDigest()};return;
     }
     if(v.type==='end'&&this.stage==='transfer'&&this.current&&v.index===this.current.index){
       const c=this.current;if(c.offset!==c.item.size||typeof v.hash!=='string'||c.hash.hex()!==v.hash)throw Error('Final file integrity verification failed');
@@ -236,7 +254,7 @@ export class Session{
         this.awaitingSave={index:v.index,resultIndex:this.results.length-1};this.paused=true;
         this.control({type:'pause',reason:'saving'});this.emit('transfer',{started:this.started});return;
       }
-      this.control({type:'verified',index:v.index});this.emit('transfer',{started:this.started});return;
+      this.control({type:'verified',index:v.index,saved:result.saved===true});this.emit('transfer',{started:this.started});return;
     }
     if(v.type==='finish'&&this.stage==='transfer'&&!this.current&&!this.awaitingSave&&this.nextIndex===this.manifest.items.length){
       this.control({type:'complete'});if(this.channel.drain)await this.channel.drain();this.reportStat('complete',this.bytes);this.emit('complete',{started:this.started});return;
@@ -251,10 +269,10 @@ export class Session{
       await r.cleanup();
       this.results[resultIndex]={name:r.name,size:r.size,kind:r.kind,saved:true,confirmedDownload:true};
       this.awaitingSave=null;this.paused=false;
-      if(this.active){this.control({type:'resume'});this.control({type:'verified',index});this.emit('transfer',{started:this.started});}
+      if(this.active){this.control({type:'resume'});this.control({type:'verified',index,saved:true});this.emit('transfer',{started:this.started});}
     }finally{this.confirmingSave=false;}
   }
-  progress(){if(!this.lastProgress||Date.now()-this.lastProgress>=100){this.lastProgress=Date.now();this.emit('transfer',{started:this.started});}}
+  progress(){if(this.bytes!==this.lastProgressBytes){this.lastProgressBytes=this.bytes;this.lastByteAt=Date.now();}if(!this.lastProgress||Date.now()-this.lastProgress>=100){this.lastProgress=Date.now();this.emit('transfer',{started:this.started});}}
   togglePause(){if(this.stage!=='transfer'||this.awaitingSave||this.peerSaving)return;this.paused=!this.paused;this.control({type:this.paused?'pause':'resume'});this.wakeTransfer();this.emit(this.stage,{started:this.started});}
   reject(report=false){if(report)this.reportStat('abuse');try{this.control({type:'reject'});}catch{}this.cancel();}
   async end(){if(!this.canReuse())return;try{this.control({type:'bye'});if(this.channel.drain)await this.channel.drain();}finally{this.stop();this.emit('complete',{notice:'Connection ended.'});}}

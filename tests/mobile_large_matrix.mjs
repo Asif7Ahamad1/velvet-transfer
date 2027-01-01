@@ -18,11 +18,11 @@ const dir={async getFileHandle(name,{create=false}={}){
 },async removeEntry(name){await unlink(join(tmp,name)).catch(e=>{if(e.code!=='ENOENT')throw e;});used-=files.get(name)||0;files.delete(name);}};
 Object.defineProperty(globalThis,'navigator',{configurable:true,value:{storage:{estimate:async()=>({quota,usage:used}),getDirectory:async()=>({getDirectoryHandle:async()=>dir})}}});
 const expected=createHash('sha256');for(let i=0;i<size;i+=pattern.length)expected.update(pattern.subarray(0,Math.min(pattern.length,size-i)));const digest=expected.digest('hex');
-const items=Array.from({length:count},(_,i)=>({name:'media-'+i+'.bin',size,kind:'file',blob:{slice(start,end){return {arrayBuffer:async()=>pattern.slice(0,Math.min(end,size)-start).buffer};}}}));
+const items=Array.from({length:count},(_,i)=>({name:'media-'+i+'.bin',size,kind:'file',blob:{slice(start,end){return {arrayBuffer:async()=>{const out=new Uint8Array(Math.min(end,size)-start);for(let i=0;i<out.length;i+=pattern.length)out.set(pattern.subarray(0,Math.min(pattern.length,out.length-i)),i);return out.buffer;}};}}}));
 let a,b;const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 try{
  a=new Session('sender',{code:'ABC234',token:'x'},items,()=>{});b=new Session('receiver',{code:'ABC234',token:'y'},[],()=>{});
- const ch=peer=>({readyState:'open',bufferedAmount:0,send(value){const n=typeof value==='string'?value.length:value.byteLength;peer.pending+=n;maxPending=Math.max(maxPending,peer.pending);assert.ok(peer.pending<=MiB,'receive queue over 1 MiB');peer.chain=peer.chain.then(()=>peer.onData(value)).catch(e=>peer.fail(e.message)).finally(()=>{peer.pending-=n;});},close(){this.readyState='closed';}});
+ const ch=peer=>({readyState:'open',bufferedAmount:0,send(value){const n=typeof value==='string'?value.length:value.byteLength;peer.pending+=n;maxPending=Math.max(maxPending,peer.pending);assert.ok(peer.pending<=3*MiB,'receive queue over 3 MiB');peer.chain=peer.chain.then(()=>peer.onData(value)).catch(e=>peer.fail(e.message)).finally(()=>{peer.pending-=n;});},close(){this.readyState='closed';}});
  a.channel=ch(b);b.channel=ch(a);a.stage=b.stage='verify';
  const until=async fn=>{const start=Date.now();while(!fn()){if(a.stage==='error'||b.stage==='error')throw Error('Session error');if(Date.now()-start>300000)throw Error('Timed out');await sleep(10);}};
  a.offer();await until(()=>b.stage==='incoming');const t=performance.now();await b.accept('rolling');
