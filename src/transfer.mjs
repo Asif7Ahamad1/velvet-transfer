@@ -1,14 +1,15 @@
 import {MAX_CHUNK,MAX_CONTROL,MAX_TEXT_BYTES,validateManifest,makeFrame,readFrame,makeDigest,fingerprint,verificationCode,safeName} from './protocol.mjs';
 import {iceSignal,candidateCategory,candidateInDescription} from './ice.mjs';
 import {makeRelayIdentity,makeRelayCipher,EncryptedRelayChannel,RELAY_PAYLOAD_CAP,RELAY_ITEMS} from './relay.mjs';
-const WINDOW=8*MAX_CHUNK, HIGH=512*1024, LOW=128*1024, TIMEOUT=90000, MAX_SESSION_ITEMS=1024;
+const WINDOW=8*MAX_CHUNK, DIRECT_WINDOW=16*MAX_CHUNK, HIGH=512*1024, LOW=128*1024, TIMEOUT=90000, MAX_SESSION_ITEMS=1024;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const transferError=e=>e?.name==='QuotaExceededError'?'Temporary storage or device disk is full. Save completed files, free space, and reconnect for the remaining items. No cloud storage is used.':e?.message||'Transfer failed';
 export async function api(path,value){const response=await fetch('/api/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(value)});const data=await response.json().catch(()=>({error:'Service unavailable'}));if(!response.ok)throw Error(data.error||'Service unavailable');return data;}
 export class Session{
   constructor(role,session,items,onUpdate){
     this.role=role;this.connectionMode=session.mode==='relay'?'relay':'direct';this.localCandidates=0;this.code=session.code;this.token=session.token;this.items=items;this.update=onUpdate;this.active=true;this.stage='pairing';this.pendingIce=[];this.chain=Promise.resolve();this.signalChain=Promise.resolve();this.pending=0;this.bytes=0;this.total=0;this.results=[];this.paused=false;this.waiters=new Map();this.verified=0;this.sent=0;this.ack=0;this.started=0;this.sessionPayload=0;this.sessionItems=0;this.batch={done:false};this.statReported=false;this.attempt=0;this.directRetryDelay=22000;this.iceTypes={};this.remoteIceTypes={};this.localIce=[];this.descriptionSent=false;
   }
-  emit(stage,extra={}){this.stage=stage;this.update({stage,bytes:this.bytes,total:this.total,paused:this.paused,connectionMode:this.connectionMode,results:[...this.results],canReuse:this.canReuse(),sessionPayload:this.sessionPayload,sessionItems:this.sessionItems,...extra});}
+  emit(stage,extra={}){this.stage=stage;this.update({stage,bytes:this.bytes,total:this.total,paused:this.paused,connectionMode:this.connectionMode,results:[...this.results],canReuse:this.canReuse(),sessionPayload:this.sessionPayload,sessionItems:this.sessionItems,awaitingSave:!!this.awaitingSave,peerSaving:!!this.peerSaving,...extra});}
   async connect(){
     let ice=null;
     if(this.connectionMode==='direct'){
@@ -140,17 +141,22 @@ export class Session{
   recordRemoteDescription(sdp){for(const line of sdp.split(/\r?\n/)){if(!line.startsWith('a=candidate:'))continue;const k=candidateCategory(line.slice(2));this.remoteIceTypes[k]=(this.remoteIceTypes[k]||0)+1;}}
   async flushIce(){for(const ice of this.pendingIce)await this.pc.addIceCandidate(ice);this.pendingIce=[];}
   setupChannel(channel){
-    this.channel=channel;channel.binaryType='arraybuffer';channel.bufferedAmountLowThreshold=LOW;
+    this.channel=channel;channel.binaryType='arraybuffer';channel.bufferedAmountLowThreshold=LOW;channel.onbufferedamountlow=()=>this.wakeTransfer();
     channel.onopen=()=>{if(!this.active||this.channel!==channel)return;clearTimeout(this.timer);clearTimeout(this.connectTimer);try{const code=this.connectionMode==='relay'?this.relayVerification:verificationCode(fingerprint(this.pc.localDescription.sdp),fingerprint(this.pc.remoteDescription.sdp));this.emit('verify',{verify:code});}catch(e){this.fail(e.message);}};
-    channel.onmessage=e=>{if(!this.active||this.channel!==channel)return;const length=typeof e.data==='string'?e.data.length:e.data.byteLength;if(!Number.isFinite(length)||length>MAX_CONTROL||this.pending+length>1024*1024)return this.fail('Peer exceeded receive buffer limit.');this.pending+=length;this.chain=this.chain.then(()=>this.onData(e.data)).catch(err=>this.fail(err.message)).finally(()=>{this.pending-=length;});};
+    channel.onmessage=e=>{if(!this.active||this.channel!==channel)return;const length=typeof e.data==='string'?e.data.length:e.data.byteLength;if(!Number.isFinite(length)||length>MAX_CONTROL||this.pending+length>1024*1024)return this.fail('Peer exceeded receive buffer limit.');this.pending+=length;this.chain=this.chain.then(()=>this.onData(e.data)).catch(err=>this.fail(transferError(err))).finally(()=>{this.pending-=length;});};
     channel.onclose=()=>{if(!this.active||this.channel!==channel)return;if(this.connectionMode==='direct'&&this.stage==='connecting'){if(this.role==='sender'&&this.attempt===0)this.queueDirectRetry();return;}if(!['cancelled','error'].includes(this.stage))this.fail('Peer disconnected before the transfer completed.');};
     channel.onerror=()=>{if(!this.active||this.channel!==channel)return;if(this.connectionMode==='direct'&&this.stage==='connecting'){if(this.role==='sender'&&this.attempt===0)this.queueDirectRetry();return;}this.fail('Data channel failed.');};
   }
   control(value){if(!this.active||this.channel?.readyState!=='open')throw Error('Connection is not open');this.channel.send(JSON.stringify(value));}
+  wakeTransfer(){this.transferWake?.();}
   async waitFor(predicate,deadline=TIMEOUT){
-    let last=Date.now();while(this.active&&!predicate()){
-      if(this.paused)last=Date.now();if(Date.now()-last>deadline)throw Error('Peer stopped responding. Try again.');
-      await sleep(15);
+    let last=Date.now(),ack=this.ack;
+    while(this.active&&!predicate()){
+      if(this.paused||this.peerSaving||this.ack!==ack){last=Date.now();ack=this.ack;}
+      if(Date.now()-last>deadline)throw Error('Peer stopped responding. Try again.');
+      // ACKs and low-buffer events wake immediately; the timer is a fallback for browsers
+      // that miss a bufferedamountlow event (and for the encrypted relay).
+      await new Promise(resolve=>{const timer=setTimeout(done,50);const self=this;function done(){clearTimeout(timer);if(self.transferWake===done)self.transferWake=null;resolve();}this.transferWake=done;});
     }if(!this.active)throw Error('Transfer stopped.');
   }
   canReuse(){return this.active&&this.stage==='complete'&&this.channel?.readyState==='open';}
@@ -160,7 +166,7 @@ export class Session{
   }
   resetBatch(manifest){
     this.checkBatch(manifest);this.manifest=manifest;this.total=manifest.total;this.bytes=0;this.started=0;this.paused=false;this.lastProgress=0;
-    this.current=null;this.sinks=[];this.nextIndex=0;this.ack=0;this.sent=0;this.fileVerified=false;this.batch={done:false};
+    this.current=null;this.sinks=[];this.nextIndex=0;this.awaitingSave=null;this.peerSaving=false;this.saveMode=null;this.ack=0;this.sent=0;this.fileVerified=false;this.batch={done:false};
     this.sessionPayload+=manifest.total;this.sessionItems+=manifest.items.length;
   }
   reportStat(outcome,bytes=0){if(this.role!=='receiver'||this.statReported)return;this.statReported=true;this.signal({type:'stat',outcome,bytes});}
@@ -174,7 +180,7 @@ export class Session{
     const retained=this.results.reduce((n,r)=>n+(r.inMemory?r.size:0),0);
     const newMemory=this.manifest.items.reduce((n,i)=>n+(mode==='memory'||i.kind==='text'?i.size:0),0);
     if(retained+newMemory>FALLBACK_CAP)throw Error('This connection can only keep up to 64 MB in memory. Save to disk or start a new connection after saving previous files.');
-    this.accepting=true;try{this.sinks=await createSinks(this.manifest.items,mode);}finally{this.accepting=false;}
+    this.accepting=true;try{this.sinks=await createSinks(this.manifest.items,mode);this.saveMode=mode;}finally{this.accepting=false;}
     if(!this.active){await Promise.allSettled(this.sinks.map(s=>s.abort()));return;}
     this.started=Date.now();this.nextIndex=0;this.control({type:'accept'});this.emit('transfer',{started:this.started});
   }
@@ -184,13 +190,13 @@ export class Session{
       const item=this.items[i];this.ack=0;this.sent=0;this.index=i;this.fileVerified=false;
       const hash=makeDigest();this.control({type:'start',index:i});
       for(let offset=0;offset<item.size;){
-        await this.waitFor(()=>!this.paused&&this.sent-this.ack<WINDOW&&this.channel.bufferedAmount<HIGH);
+        await this.waitFor(()=>!this.paused&&this.sent-this.ack<(this.connectionMode==='direct'?DIRECT_WINDOW:WINDOW)&&this.channel.bufferedAmount<HIGH);
         const data=new Uint8Array(await item.blob.slice(offset,offset+MAX_CHUNK).arrayBuffer());
         if(!this.active)throw Error('Transfer stopped');
         hash.update(data);this.channel.send(makeFrame(i,offset,data));offset+=data.length;this.sent=offset;
       }
       await this.waitFor(()=>this.ack===item.size);this.control({type:'end',index:i,hash:hash.hex()});
-      await this.waitFor(()=>this.fileVerified);
+      await this.waitFor(()=>this.fileVerified&&!this.peerSaving);
     }
     const batch=this.batch;this.control({type:'finish'});this.emit('checking');await this.waitFor(()=>batch.done);
   }
@@ -206,56 +212,108 @@ export class Session{
     if(new TextEncoder().encode(data).length>MAX_CONTROL)throw Error('Oversized control message');const v=JSON.parse(data);
     if(v.type==='bye'&&this.stage==='complete'){this.stop();this.emit('complete',{notice:'Connection ended.'});return;}
     if(v.type==='cancel'){this.fail('Peer cancelled the transfer.',false);return;}
-    if(v.type==='pause'){if(this.stage!=='transfer')throw Error('Unexpected pause');this.paused=true;this.emit(this.stage,{started:this.started});return;}
-    if(v.type==='resume'){if(this.stage!=='transfer')throw Error('Unexpected resume');this.paused=false;this.emit(this.stage,{started:this.started});return;}
+    if(v.type==='pause'){if(this.stage!=='transfer')throw Error('Unexpected pause');this.paused=true;if(this.role==='sender'&&v.reason==='saving')this.peerSaving=true;this.wakeTransfer();this.emit(this.stage,{started:this.started});return;}
+    if(v.type==='resume'){if(this.stage!=='transfer')throw Error('Unexpected resume');this.paused=false;this.peerSaving=false;this.wakeTransfer();this.emit(this.stage,{started:this.started});return;}
     if(this.role==='sender'){
       if(v.type==='accept'&&this.stage==='offered'){this.sendAll().catch(e=>{if(this.active)this.fail(e.message);});return;}
       if(v.type==='reject'&&this.stage==='offered'){this.fail('Receiver declined the transfer.',false);return;}
-      if(v.type==='ack'&&this.stage==='transfer'&&v.index===this.index&&Number.isSafeInteger(v.offset)&&v.offset>=this.ack&&v.offset<=this.sent){this.bytes+=v.offset-this.ack;this.ack=v.offset;this.progress();return;}
-      if(v.type==='verified'&&this.stage==='transfer'&&v.index===this.index&&this.ack===this.items[this.index].size){this.fileVerified=true;return;}
-      if(v.type==='complete'&&this.stage==='checking'){this.batch.done=true;this.emit('complete',{started:this.started});return;}
+      if(v.type==='ack'&&this.stage==='transfer'&&v.index===this.index&&Number.isSafeInteger(v.offset)&&v.offset>=this.ack&&v.offset<=this.sent){this.bytes+=v.offset-this.ack;this.ack=v.offset;this.wakeTransfer();this.progress();return;}
+      if(v.type==='verified'&&this.stage==='transfer'&&v.index===this.index&&this.ack===this.items[this.index].size){this.fileVerified=true;this.wakeTransfer();return;}
+      if(v.type==='complete'&&this.stage==='checking'){this.batch.done=true;this.wakeTransfer();this.emit('complete',{started:this.started});return;}
       throw Error('Unexpected response from receiver');
     }
     if(v.type==='manifest'&&(this.stage==='verify'||this.canReuse())){const manifest=validateManifest(v);this.resetBatch(manifest);this.emit('incoming',{manifest:manifest.items,total:this.total});return;}
-    if(v.type==='start'&&this.stage==='transfer'&&!this.current&&v.index===this.nextIndex&&v.index<this.manifest.items.length){this.current={index:v.index,item:this.manifest.items[v.index],sink:this.sinks[v.index],offset:0,hash:makeDigest()};return;}
+    if(v.type==='start'&&this.stage==='transfer'&&!this.current&&!this.awaitingSave&&v.index===this.nextIndex&&v.index<this.manifest.items.length){
+      const sink=this.sinks[v.index];await sink.open?.();if(!this.active){await sink.abort();return;}
+      this.current={index:v.index,item:this.manifest.items[v.index],sink,offset:0,hash:makeDigest()};return;
+    }
     if(v.type==='end'&&this.stage==='transfer'&&this.current&&v.index===this.current.index){
       const c=this.current;if(c.offset!==c.item.size||typeof v.hash!=='string'||c.hash.hex()!==v.hash)throw Error('Final file integrity verification failed');
-      const result=await c.sink.finish();this.results.push({...result,name:c.item.name,size:c.item.size,kind:c.item.kind});this.current=null;this.nextIndex++;this.control({type:'verified',index:v.index});this.emit('transfer',{started:this.started});return;
+      const result=await c.sink.finish();this.results.push({...result,name:c.item.name,size:c.item.size,kind:c.item.kind});this.current=null;this.nextIndex++;
+      if(this.saveMode==='rolling'&&c.item.kind==='file'){
+        // Keep only one verified staged file. Stop the sender before its next file,
+        // and retain this copy until the recipient explicitly confirms the download.
+        this.awaitingSave={index:v.index,resultIndex:this.results.length-1};this.paused=true;
+        this.control({type:'pause',reason:'saving'});this.emit('transfer',{started:this.started});return;
+      }
+      this.control({type:'verified',index:v.index});this.emit('transfer',{started:this.started});return;
     }
-    if(v.type==='finish'&&this.stage==='transfer'&&!this.current&&this.nextIndex===this.manifest.items.length){
+    if(v.type==='finish'&&this.stage==='transfer'&&!this.current&&!this.awaitingSave&&this.nextIndex===this.manifest.items.length){
       this.control({type:'complete'});if(this.channel.drain)await this.channel.drain();this.reportStat('complete',this.bytes);this.emit('complete',{started:this.started});return;
     }
     throw Error('Unexpected transfer message');
   }
+  async confirmSaved(){
+    if(!this.active||!this.awaitingSave||this.confirmingSave)throw Error('No staged file awaiting confirmation');
+    this.confirmingSave=true;
+    try{
+      const {index,resultIndex}=this.awaitingSave,r=this.results[resultIndex];
+      await r.cleanup();
+      this.results[resultIndex]={name:r.name,size:r.size,kind:r.kind,saved:true,confirmedDownload:true};
+      this.awaitingSave=null;this.paused=false;
+      if(this.active){this.control({type:'resume'});this.control({type:'verified',index});this.emit('transfer',{started:this.started});}
+    }finally{this.confirmingSave=false;}
+  }
   progress(){if(!this.lastProgress||Date.now()-this.lastProgress>=100){this.lastProgress=Date.now();this.emit('transfer',{started:this.started});}}
-  togglePause(){if(this.stage!=='transfer')return;this.paused=!this.paused;this.control({type:this.paused?'pause':'resume'});this.emit(this.stage,{started:this.started});}
+  togglePause(){if(this.stage!=='transfer'||this.awaitingSave||this.peerSaving)return;this.paused=!this.paused;this.control({type:this.paused?'pause':'resume'});this.wakeTransfer();this.emit(this.stage,{started:this.started});}
   reject(report=false){if(report)this.reportStat('abuse');try{this.control({type:'reject'});}catch{}this.cancel();}
   async end(){if(!this.canReuse())return;try{this.control({type:'bye'});if(this.channel.drain)await this.channel.drain();}finally{this.stop();this.emit('complete',{notice:'Connection ended.'});}}
   cancel(){if(!this.active)return;try{this.control({type:'cancel'});}catch{}this.stop();this.emit('cancelled');}
   fail(message,notify=true){if(!this.active)return;if(notify)try{this.control({type:'cancel'});}catch{}this.reportStat('failed');const diagnostic=this.connectionMode==='direct'?this.directDiagnostic():undefined;this.stop();this.emit('error',{error:message,diagnostic});}
-  stop(){this.active=false;clearTimeout(this.timer);clearTimeout(this.connectTimer);try{this.ws?.close();this.channel?.close();this.pc?.close();}catch{}if(this.stage!=='complete')for(const sink of this.sinks||[])sink.abort().catch(()=>{});}
+  stop(){this.active=false;this.wakeTransfer();clearTimeout(this.timer);clearTimeout(this.connectTimer);try{this.ws?.close();this.channel?.close();this.pc?.close();}catch{}if(this.stage!=='complete')for(const sink of this.sinks||[])sink.abort().catch(()=>{});}
   dispose(){this.stop();}
 }
 const FALLBACK_CAP=64*1024*1024;
-export const supportsDisk=()=>typeof window.showSaveFilePicker==='function'&&typeof window.showDirectoryPicker==='function';
-export const supportsOPFS=()=>!!navigator.storage?.getDirectory;
-async function availableName(dir,name){name=safeName(name);for(let n=0;n<10000;n++){const candidate=n?name+' ('+n+')':name;try{await dir.getFileHandle(candidate);}catch(e){if(e.name==='NotFoundError')return candidate;throw e;}}throw Error('Too many duplicate file names');}
+export const supportsDisk=(count=0)=>typeof window.showDirectoryPicker==='function'||(count<=1&&typeof window.showSaveFilePicker==='function');
+export const supportsOPFS=()=>!!navigator.storage?.getDirectory&&typeof globalThis.FileSystemFileHandle?.prototype?.createWritable==='function';
+async function availableName(dir,name){name=safeName(name);for(let n=0;n<10000;n++){const dot=name.lastIndexOf('.'),stem=dot>0?name.slice(0,dot):name,ext=dot>0?name.slice(dot):'';const candidate=n?stem+' ('+n+')'+ext:name;try{await dir.getFileHandle(candidate);}catch(e){if(e.name==='NotFoundError')return candidate;throw e;}}throw Error('Too many duplicate file names');}
 function memorySink(item){const chunks=[];let result=null;return {async write(v){chunks.push(v.slice());},async finish(){const blob=new Blob(chunks,{type:item.kind==='text'?'text/plain;charset=utf-8':'application/octet-stream'});chunks.length=0;result=item.kind==='text'?{text:await blob.text(),inMemory:true}:{blob,inMemory:true};return result;},async abort(){chunks.length=0;}};}
-async function writableSink(handle,localDir,actualName,mode){const writable=await handle.createWritable();let closed=false;return {async write(data){await writable.write(data);},async finish(){await writable.close();closed=true;return mode==='disk'?{saved:true,actualName}:{blob:await handle.getFile(),cleanup:()=>localDir.removeEntry(actualName)};},async abort(){if(!closed)try{await writable.abort();}catch{}if(mode==='opfs'&&!closed)try{await localDir.removeEntry(actualName);}catch{}}};}
+const WRITE_BATCH=256*1024;
+async function writableSink(handle,localDir,actualName,mode){
+  let writable,closed=false,aborted=false,used=0,buffer=new Uint8Array(WRITE_BATCH);
+  try{writable=await handle.createWritable();}catch(e){if(mode==='opfs')await localDir.removeEntry(actualName).catch(()=>{});throw e;}
+  async function flush(){if(used){await writable.write(buffer.subarray(0,used));used=0;}}
+  return {async write(data){if(aborted)throw Error('Transfer stopped');buffer.set(data,used);used+=data.length;if(used>=WRITE_BATCH-MAX_CHUNK+1)await flush();},
+    async finish(){if(aborted)throw Error('Transfer stopped');await flush();await writable.close();closed=true;buffer=null;
+      return mode==='disk'?{saved:true,actualName,location:localDir?.name||'Selected destination'}:{blob:await handle.getFile(),cleanup:()=>localDir.removeEntry(actualName)};},
+    async abort(){aborted=true;if(!closed)try{await writable.abort();}catch{}if(mode==='opfs'&&!closed)try{await localDir.removeEntry(actualName);}catch{}buffer=null;}};
+}
+export async function browserCapacity(){
+  try{const est=await navigator.storage.estimate();return Number.isFinite(est.quota)&&Number.isFinite(est.usage)?Math.max(0,est.quota-est.usage):null;}catch{return null;}
+}
+async function requireCapacity(bytes,rolling){
+  const free=await browserCapacity();
+  if(free!==null&&bytes>free)throw Error(rolling?'The largest file exceeds available browser storage. Free space or choose a device folder on a supported browser.':'Not enough temporary browser storage for the full batch. Choose one-file-at-a-time Downloads or a device folder.');
+}
 async function createSinks(items,mode){
-  const files=items.filter(i=>i.kind==='file'), fileTotal=files.reduce((a,b)=>a+b.size,0),sinks=[];
+  if(!['disk','opfs','rolling','memory'].includes(mode))throw Error('Invalid save destination');
+  const files=items.filter(i=>i.kind==='file'),fileTotal=files.reduce((a,b)=>a+b.size,0),sinks=[];
   let dir=null,single=null;
-  if(mode==='disk'&&files.length){if(files.length===1)single=await window.showSaveFilePicker({suggestedName:files[0].name});else dir=await window.showDirectoryPicker({mode:'readwrite'});}
-  if(mode==='opfs'&&files.length){
-    const est=await navigator.storage.estimate();if(est.quota!=null&&est.usage!=null&&fileTotal>est.quota-est.usage)throw Error('Not enough browser storage. Choose a folder or smaller files.');
+  if(mode==='disk'&&files.length){
+    if(files.length===1&&typeof window.showSaveFilePicker==='function')single=await window.showSaveFilePicker({suggestedName:files[0].name,startIn:'downloads'});
+    else if(typeof window.showDirectoryPicker==='function')dir=await window.showDirectoryPicker({mode:'readwrite',startIn:'downloads'});
+    else throw Error('This browser cannot select a folder for multiple files. Choose Downloads instead.');
+  }
+  if((mode==='opfs'||mode==='rolling')&&files.length){
+    await requireCapacity(mode==='rolling'?Math.max(...files.map(f=>f.size)):fileTotal,mode==='rolling');
     const root=await navigator.storage.getDirectory();dir=await root.getDirectoryHandle('velvet-temporary',{create:true});
   }
   if(mode==='memory'&&fileTotal>FALLBACK_CAP)throw Error('This browser can only receive up to 64 MB in memory. Use local disk or browser storage.');
-  try{for(const item of items){
+  for(const item of items){
     if(item.kind==='text'||mode==='memory'){sinks.push(memorySink(item));continue;}
-    if(single){sinks.push(await writableSink(single,null,item.name,'disk'));continue;}
-    const name=await availableName(dir,mode==='opfs'?crypto.randomUUID()+'-'+item.name:item.name),handle=await dir.getFileHandle(name,{create:true});
-    sinks.push(await writableSink(handle,dir,name,mode));
-  }return sinks;}catch(err){await Promise.allSettled(sinks.map(s=>s.abort()));throw err;}
+    // Allocate only the current file. Never open hundreds of writers at once.
+    let sink=null,aborted=false;
+    sinks.push({async open(){
+      if(aborted)throw Error('Transfer stopped');
+      const temp=mode==='opfs'||mode==='rolling';
+      if(temp)await requireCapacity(item.size,mode==='rolling');
+      const name=single?item.name:await availableName(dir,temp?crypto.randomUUID()+'-'+item.name:item.name);
+      if(aborted)throw Error('Transfer stopped');
+      const handle=single||await dir.getFileHandle(name,{create:true});
+      sink=await writableSink(handle,dir,name,temp?'opfs':'disk');
+      if(aborted){await sink.abort();throw Error('Transfer stopped');}
+    },write:data=>sink.write(data),finish:()=>sink.finish(),async abort(){aborted=true;await sink?.abort();}});
+  }
+  return sinks;
 }
 export {FALLBACK_CAP};

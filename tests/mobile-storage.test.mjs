@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Session,supportsDisk} from '../src/transfer.mjs';
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(fn){for(let i=0;i<1000&&!fn();i++)await sleep(5);assert.ok(fn(),'timed out');}
+function pair(items){const a=new Session('sender',{code:'ABC234',token:'x'},items,()=>{}),b=new Session('receiver',{code:'ABC234',token:'y'},[],()=>{});const ch=peer=>({readyState:'open',bufferedAmount:0,send(v){peer.chain=peer.chain.then(()=>peer.onData(v)).catch(e=>peer.fail(e.message));},close(){this.readyState='closed';}});a.channel=ch(b);b.channel=ch(a);a.stage=b.stage='verify';return [a,b];}
+function storage(quota){const files=new Map();let peak=0,writes=0;const used=()=>[...files.values()].reduce((n,f)=>n+f.size,0);const dir={async getFileHandle(name,{create=false}={}){if(!files.has(name)){if(!create)throw new DOMException('missing','NotFoundError');files.set(name,new Blob([]));}return {async createWritable(){let chunks=[];return {async write(data){writes++;chunks.push(data.slice());const blob=new Blob(chunks);files.set(name,blob);peak=Math.max(peak,used());if(used()>quota)throw new DOMException('full','QuotaExceededError');},async close(){},async abort(){chunks=[];}};},async getFile(){return files.get(name);}};},async removeEntry(name){files.delete(name);}};Object.defineProperty(globalThis,'navigator',{configurable:true,value:{storage:{estimate:async()=>({quota,usage:used()}),getDirectory:async()=>({getDirectoryHandle:async()=>dir})}}});return {used,get peak(){return peak;},get writes(){return writes;}};}
+const item=(name,size)=>({name,size,kind:'file',blob:new Blob([new Uint8Array(size).fill(17)])});
+test('phone can receive batch larger than temporary quota one verified file at a time',async()=>{const s=storage(5*1024*1024);const [a,b]=pair([item('video.mp4',4*1024*1024),item('photo.jpg',4*1024*1024)]);try{a.offer();await until(()=>b.stage==='incoming');await b.accept('rolling');await until(()=>b.awaitingSave);assert.equal(b.results.length,1);assert.equal(b.bytes,4*1024*1024);assert.equal(s.used(),4*1024*1024);assert.equal(a.fileVerified,false);assert.equal(b.results[0].blob.size,4*1024*1024);await b.confirmSaved();await until(()=>b.awaitingSave&&b.results.length===2);assert.equal(b.results[0].blob,undefined);assert.equal(b.results[0].saved,true);assert.ok(s.peak<=4*1024*1024);await b.confirmSaved();await until(()=>a.stage==='complete'&&b.stage==='complete');assert.equal(s.used(),0);assert.equal(b.bytes,8*1024*1024);assert.ok(s.writes<100,'coalesced writes');}finally{a.dispose();b.dispose();}});
+test('rolling rejects a single file exceeding quota before acceptance',async()=>{storage(1024);const [a,b]=pair([item('big',2048)]);try{a.offer();await until(()=>b.stage==='incoming');await assert.rejects(b.accept('rolling'),/largest file|browser storage/i);assert.equal(b.stage,'incoming');assert.equal(a.bytes,0);}finally{a.dispose();b.dispose();}});
+test('folder picker is independently usable without save file picker',()=>{globalThis.window={showDirectoryPicker:()=>{}};assert.equal(supportsDisk(2),true);delete globalThis.window;});
+test('disk folder picker selects the destination once; writes lazily; does not overwrite duplicates',async()=>{
+ const existing=new Map([['a.mp4',new Blob(['old'])]]);let picker=0,opened=0;
+ const folder={name:'My videos',async getFileHandle(name,{create=false}={}){
+  if(!existing.has(name)){if(!create)throw new DOMException('missing','NotFoundError');existing.set(name,new Blob([]));}
+  return {async createWritable(){opened++;const chunks=[];return {async write(v){chunks.push(v.slice());},async close(){existing.set(name,new Blob(chunks));},async abort(){}};}};
+ }};
+ globalThis.window={showDirectoryPicker:async()=>{picker++;return folder;}};
+ const [a,b]=pair([item('a.mp4',1024),item('b.jpg',2048)]);
+ try{a.offer();await until(()=>b.stage==='incoming');await b.accept('disk');assert.equal(picker,1);assert.equal(opened,0);await until(()=>a.stage==='complete'&&b.stage==='complete');assert.equal(opened,2);assert.equal(await existing.get('a.mp4').text(),'old');assert.equal(existing.get('a (1).mp4').size,1024);assert.equal(b.results[0].actualName,'a (1).mp4');assert.equal(b.results[0].location,'My videos');}finally{a.dispose();b.dispose();delete globalThis.window;}
+});

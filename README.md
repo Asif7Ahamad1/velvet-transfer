@@ -4,9 +4,23 @@
 
 - **Live website:** https://velvet-transfer.hosted-api.workers.dev/
 - **Download source:** https://github.com/Asif7Ahamad1/velvet-transfer/archive/refs/heads/main.zip
+- v0.2.3: mobile large-batch saving and faster bounded transfer pipeline.
 - v0.2.2: bounded direct ICE retry and privacy-preserving connection diagnostics. See [direct test report](docs/DIRECT_CONNECTION_TEST_REPORT.md).
 
 Direct device-to-device file and text transfer, plus an optional encrypted Compatibility relay for restricted networks. Direct mode sends no file payload through Cloudflare; relay mode forwards ciphertext in memory only and never stores files or text. Neither mode requires R2 or D1.
+
+## v0.2.3 — large mobile transfers and save location
+
+Automatic still chooses Direct for a large batch. On the receiving device:
+
+1. Choose **Where should your files be saved?**
+2. On browsers with native file/folder pickers, select a folder or file; verified files are finalized directly there.
+3. On mobile browsers without a picker, **Downloads — one file at a time** stages only the current file in the browser's local storage. After each file is verified, tap **Save to device**, wait for the browser download to finish, then tap **Saved — continue** and confirm. The temporary copy is removed before the sender advances. The browser controls the actual download folder; enable its download-location prompt if available.
+4. If enough temporary storage is available, **Downloads — receive all files first** avoids pausing between files.
+
+The rolling path needs storage for the largest individual file (plus room for final downloaded files), not a second temporary copy of the whole batch. The site's estimated storage is not guaranteed free disk space. An individual file larger than available browser quota still needs a supported native disk picker or more space. No cloud storage, TURN, or relay quotas were changed.
+
+The direct send window is bounded at 512 KiB, waits are woken by acknowledgements/low-buffer events, disk writes are coalesced into up to 256 KiB, file writers are opened lazily, and the 3D scene stops rendering while files are transferring. Per-chunk and final SHA-256 verification and explicit approval remain. See [mobile transfer test report](docs/MOBILE_TRANSFER_TEST_REPORT.md).
 
 ## v0.2.2 — direct connection improvements
 
@@ -39,7 +53,7 @@ Automatic mode selects encrypted compatibility relay for eligible small batches 
 - STUN default; optional Cloudflare TURN configuration, disabled by default because relay traffic can cost money. Neither mode stores file contents in the app's cloud.
 
 ## Important limitations
-No fixed file-size cap on the direct disk-streaming path, but available disk space, browser support/quota, transfer stability, battery and browser session duration limit practical sizes. Text input limited to 256 KiB; use a text file for larger text. Up to 256 items with a bounded metadata list. On iOS/Safari or other browsers without disk pickers, local OPFS may be available, subject to quota; browser-memory fallback has a 64 MiB aggregate file limit to protect devices. OPFS items must be explicitly saved and optionally deleted from browser-local storage. Large-file mobile tests require real hardware. Save only files you expect; transferred files are not antivirus-scanned and should not be run just because a hash matches.
+No fixed file-size cap on the direct disk-streaming path, but available disk space, browser support/quota, transfer stability, battery and browser session duration limit practical sizes. Text input limited to 256 KiB; use a text file for larger text. Up to 256 items with a bounded metadata list. On iOS/Safari or other browsers without disk pickers, local OPFS may be available, subject to quota; browser-memory fallback has a 64 MiB aggregate file limit to protect devices. OPFS items must be explicitly saved; rolling mode releases each verified temporary copy only after the user confirms its download finished. Large-file mobile tests require real hardware. Save only files you expect; transferred files are not antivirus-scanned and should not be run just because a hash matches.
 
 If devices are on restrictive networks, STUN-only may not establish a direct connection. Try the same Wi-Fi or choose Compatibility relay for small transfers. TURN is disabled to avoid paid bandwidth. Both devices need to stay awake and connected. Files are not available for later offline retrieval; there is no persistent cloud mode. Separate local temporary receiver copies may remain until deleted. Closing the tab during a transfer may create a partial local file or leave temporary storage; use browser storage settings to clear it.
 

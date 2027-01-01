@@ -58,7 +58,7 @@ def main():
             expect(sender.get_by_role('heading',name='All items verified')).to_be_visible(timeout=90000)
             expect(receiver.locator('.received-text')).to_have_text('Hello from Velvet — direct text transfer 🔐')
             with receiver.expect_download() as d:
-                receiver.get_by_role('button',name='Save file').click()
+                receiver.get_by_role('button',name='Save to device').click()
             received=pathlib.Path(tmp)/'received.bin';d.value.save_as(received)
             assert hashlib.sha256(received.read_bytes()).digest()==hashlib.sha256(data).digest()
             if os.environ.get('VELVET_TEST_MODE') in ('relay','auto'):
@@ -74,7 +74,7 @@ def main():
                 expect(receiver.get_by_role('heading',name='All items verified')).to_be_visible(timeout=90000)
                 expect(sender.get_by_role('heading',name='All items verified')).to_be_visible(timeout=90000)
                 with receiver.expect_download() as d2:
-                    receiver.get_by_role('button',name='Save file').last.click()
+                    receiver.get_by_role('button',name='Save to device').last.click()
                 received2=pathlib.Path(tmp)/'received2.bin';d2.value.save_as(received2)
                 assert hashlib.sha256(received2.read_bytes()).digest()==hashlib.sha256(data2).digest()
                 expect(receiver.locator('.received-text')).to_have_text('Hello from Velvet — direct text transfer 🔐')
